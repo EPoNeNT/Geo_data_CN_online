@@ -101,7 +101,8 @@ pip install -r requirements.txt
 | `CERTITUDE_PUBLICATION_PAGE_LIMIT` | 每个地区每次最多读取的发布时间列表页数（默认 100；0 表示不限页数）；命令行可用 `--publication-page-limit` 覆盖。 |
 | `CERTITUDE_ACTIVITY_PAGE_LIMIT` | 每次地区活动扫描最多读取的 dashboard 页面数（默认 100；至少为 1）；命令行可用 `--activity-page-limit` 覆盖。 |
 | `CERTITUDE_REQUEST_DELAY_SECONDS` | Certitude 来源请求间隔（默认 1.5 秒）。 |
-| `CERTITUDE_MAX_RETRIES` | Certitude 来源请求最大重试次数（默认 3）。 |
+| `CERTITUDE_MAX_RETRIES` | Certitude 单次请求的常规尝试次数，包含首次请求（默认 3）。 |
+| `CERTITUDE_STARTUP_RETRY_DELAY_SECONDS` | 抓取开始时，若 Certitude 首页的常规尝试均未通过且最后返回 403 或 429，额外等待后补试一次（默认 600 秒，设为 0 禁用）。若网站要求等待更久或返回访问验证，本轮停止请求。 |
 | `CERTITUDE_REQUEST_TIMEOUT_SECONDS` | Certitude 来源请求超时（默认 30 秒）。 |
 | `CERTITUDE_FRESHNESS_HOURS` | 标记旧采集结果的时间阈值（默认 48 小时）。 |
 

@@ -52,6 +52,59 @@ class FetcherTests(unittest.TestCase):
         self.assertEqual(fetcher.get(session, "https://example.org/", {"example.org"})[0], "ok")
 
     @patch("crawl_certitude.time.sleep")
+    def test_startup_recovers_after_short_retries_fail(self, sleep):
+        home = "https://www.certitudes.org/"
+        for status in (403, 429):
+            with self.subTest(status=status):
+                sleep.reset_mock()
+                session = Session([Response(status), Response(status), Response(status), Response(200)])
+                fetcher = BoundedFetcher(delay=0, startup_retry_delay=600)
+                with self.assertLogs("crawl_certitude", level="WARNING") as logs:
+                    self.assertEqual(fetcher.get(session, home, {"www.certitudes.org"}), ("ok", home))
+                self.assertEqual([url for _, url, _ in session.calls], [home] * 4)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list if call.args[0]], [30, 60, 600])
+                self.assertIn("retrying once after 600 seconds", "\n".join(logs.output))
+
+    @patch("crawl_certitude.time.sleep")
+    def test_startup_stops_if_delayed_retry_also_fails(self, sleep):
+        home = "https://www.certitudes.org/"
+        session = Session([Response(403) for _ in range(4)])
+        fetcher = BoundedFetcher(delay=0, startup_retry_delay=600)
+        with self.assertLogs("crawl_certitude", level="WARNING"), self.assertRaisesRegex(FetchError, "http_403"):
+            fetcher.get(session, home, {"www.certitudes.org"})
+        with self.assertRaises(FetchError) as caught:
+            fetcher.get(session, home, {"www.certitudes.org"})
+        self.assertTrue(caught.exception.metadata["requestSuppressed"])
+        self.assertEqual(len(session.calls), 4)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list if call.args[0]], [30, 60, 600])
+
+    @patch("crawl_certitude.time.sleep")
+    def test_startup_does_not_retry_challenge_or_exceed_site_wait(self, sleep):
+        home = "https://www.certitudes.org/"
+        for headers in ({"cf-mitigated": "challenge"}, {"Retry-After": "601"}):
+            with self.subTest(headers=headers):
+                sleep.reset_mock()
+                last = Response(403)
+                last.headers.update(headers)
+                session = Session([Response(403), Response(403), last])
+                fetcher = BoundedFetcher(delay=0, startup_retry_delay=600)
+                with self.assertLogs("crawl_certitude", level="WARNING"), self.assertRaisesRegex(FetchError, "http_403"):
+                    fetcher.get(session, home, {"www.certitudes.org"})
+                self.assertEqual(len(session.calls), 3)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list if call.args[0]], [30, 60])
+
+    @patch("crawl_certitude.time.sleep")
+    def test_later_homepage_request_uses_only_normal_retries(self, sleep):
+        home = "https://www.certitudes.org/"
+        session = Session([Response(200), Response(403), Response(403), Response(403)])
+        fetcher = BoundedFetcher(delay=0, startup_retry_delay=600)
+        fetcher.get(session, home, {"www.certitudes.org"})
+        with self.assertLogs("crawl_certitude", level="WARNING"), self.assertRaisesRegex(FetchError, "http_403"):
+            fetcher.get(session, home, {"www.certitudes.org"})
+        self.assertEqual(len(session.calls), 4)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list if call.args[0]], [30, 60])
+
+    @patch("crawl_certitude.time.sleep")
     def test_retry_after_and_challenge_are_respected(self, sleep):
         response = Response(429)
         response.headers["Retry-After"] = "90"

@@ -54,6 +54,13 @@ class LimitArgumentTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(collect.call_args.kwargs["publication_page_limit"], 10)
 
+    def test_startup_retry_delay_is_enabled_by_default_and_can_be_disabled(self):
+        for environment, delay in (({}, 600), ({"CERTITUDE_STARTUP_RETRY_DELAY_SECONDS": "0"}, 0)):
+            with self.subTest(environment=environment):
+                status, _, collect = self.run_main(environment=environment)
+                self.assertEqual(status, 0)
+                self.assertEqual(collect.call_args.kwargs["fetcher"].startup_retry_delay, delay)
+
 
 if __name__ == "__main__":
     unittest.main()

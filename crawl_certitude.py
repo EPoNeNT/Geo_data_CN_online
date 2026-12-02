@@ -48,10 +48,12 @@ class FetchError(RuntimeError):
 
 class BoundedFetcher:
     """Rate-limited reads with bounded redirects, response size, and retries."""
-    def __init__(self, delay=1.5, retries=3, timeout=30, max_bytes=16 * 1024 * 1024):
-        if delay < 0 or retries < 1 or timeout <= 0 or max_bytes < 1:
+    def __init__(self, delay=1.5, retries=3, timeout=30, max_bytes=16 * 1024 * 1024,
+                 *, startup_retry_delay=0):
+        if delay < 0 or retries < 1 or timeout <= 0 or max_bytes < 1 or startup_retry_delay < 0:
             raise ValueError("invalid_request_configuration")
         self.delay, self.retries, self.timeout, self.max_bytes = delay, retries, timeout, max_bytes
+        self.startup_retry_delay = startup_retry_delay
         self.last_request = None
         self.last_response_headers = {}
         self._certitude_denial = None
@@ -73,7 +75,11 @@ class BoundedFetcher:
                 and self._certitude_denial is not None):
             code, metadata = self._certitude_denial
             raise FetchError(code, metadata={**metadata, "requestSuppressed": True})
-        for attempt in range(self.retries):
+        startup_delay = 0
+        if (self.last_request is None and method == "GET"
+                and url in ("https://certitudes.org/", "https://www.certitudes.org/")):
+            startup_delay = self.startup_retry_delay
+        for attempt in range(self.retries + bool(startup_delay)):
             try:
                 current = url
                 current_method, current_data = method, data
@@ -129,19 +135,29 @@ class BoundedFetcher:
                 metadata = getattr(exc, "metadata", {})
                 if (code in ("http_403", "http_429")
                         and metadata.get("host") in ("certitudes.org", "www.certitudes.org")):
-                    wait = max(min(300, 30 * 2 ** attempt), metadata.get("retryAfterSeconds") or 0)
+                    retry_after = metadata.get("retryAfterSeconds") or 0
+                    wait = max(min(300, 30 * 2 ** attempt), retry_after)
                     if attempt + 1 < self.retries and not metadata.get("challenge") and wait <= 300:
                         logging.getLogger(__name__).warning(
                             "Certitude access denied: code=%s attempt=%s/%s cooldown_seconds=%s response=%r",
                             code, attempt + 1, self.retries, wait, metadata)
                         time.sleep(wait)
                         continue
+                    if (attempt + 1 == self.retries and startup_delay and not metadata.get("challenge")
+                            and retry_after <= startup_delay):
+                        logging.getLogger(__name__).warning(
+                            "Certitude startup request failed: code=%s; retrying once after %s seconds response=%r",
+                            code, startup_delay, metadata)
+                        time.sleep(startup_delay)
+                        continue
                     self._certitude_denial = (code, dict(metadata))
                     logging.getLogger(__name__).warning(
                         "Certitude access remains denied: code=%s; suppressing further site requests for this run response=%r",
                         code, metadata)
                     raise FetchError(code, metadata=metadata) from None
-                if code in ("untrusted_source_url", "non_html_source", "response_too_large", "http_401", "http_403", "http_404") or attempt + 1 == self.retries:
+                if (attempt + 1 >= self.retries
+                        or code in ("untrusted_source_url", "non_html_source", "response_too_large",
+                                    "http_401", "http_403", "http_404")):
                     raise FetchError(code, metadata=getattr(exc, "metadata", None)) from None
                 time.sleep(min(30, 2 ** attempt))
         raise FetchError("request_failed")
@@ -314,14 +330,18 @@ def main():
         parser.error("--activity-page-limit must be at least 1")
     if args.publication_page_limit < 0:
         parser.error("--publication-page-limit must be nonnegative (0 means unlimited)")
+    fetcher = BoundedFetcher(
+        delay=float(os.getenv("CERTITUDE_REQUEST_DELAY_SECONDS", "1.5")),
+        retries=int(os.getenv("CERTITUDE_MAX_RETRIES", "3")),
+        timeout=float(os.getenv("CERTITUDE_REQUEST_TIMEOUT_SECONDS", "30")),
+        startup_retry_delay=int(os.getenv("CERTITUDE_STARTUP_RETRY_DELAY_SECONDS", "600")),
+    )
     logger = setup_logging("crawl_certitude.log")
     connection = connect_postgres(require_env("DATABASE_URL"), logger=logger)
     try:
         collect(connection, activity_page_limit=args.activity_page_limit,
                 publication_page_limit=args.publication_page_limit, logger=logger,
-                fetcher=BoundedFetcher(delay=float(os.getenv("CERTITUDE_REQUEST_DELAY_SECONDS", "1.5")),
-                                       retries=int(os.getenv("CERTITUDE_MAX_RETRIES", "3")),
-                                       timeout=float(os.getenv("CERTITUDE_REQUEST_TIMEOUT_SECONDS", "30"))))
+                fetcher=fetcher)
     finally:
         connection.close()
 

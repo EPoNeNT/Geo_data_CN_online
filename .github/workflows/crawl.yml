@@ -384,13 +384,20 @@ jobs:
         run: |
           git clone git@github.com:EPoNeNT/Geodataing.git /tmp/Geodataing
           mkdir -p /tmp/Geodataing/public/data
+          if [ ! -f public/data/certitude/manifest.json ]; then
+            echo "Current Certitude manifest is missing; refusing to replace published data"
+            exit 1
+          fi
           if ls public/data/*.json >/dev/null 2>&1; then
             cp public/data/*.json /tmp/Geodataing/public/data/
           fi
-          if [ -d public/data/certitude ]; then
-            mkdir -p /tmp/Geodataing/public/data/certitude
-            cp -R public/data/certitude/. /tmp/Geodataing/public/data/certitude/
+          if [ "$(git -C /tmp/Geodataing remote get-url origin)" != "git@github.com:EPoNeNT/Geodataing.git" ]; then
+            echo "Unexpected Geodataing repository checkout; refusing to replace Certitude data"
+            exit 1
           fi
+          rm -rf /tmp/Geodataing/public/data/certitude
+          mkdir -p /tmp/Geodataing/public/data/certitude
+          cp -R public/data/certitude/. /tmp/Geodataing/public/data/certitude/
           cd /tmp/Geodataing
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

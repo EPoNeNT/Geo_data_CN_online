@@ -1,4 +1,4 @@
-"""Generate and validate immutable Certitude batches before switching manifest."""
+"""Generate and validate the current Certitude dataset before switching manifest."""
 from __future__ import annotations
 
 import argparse
@@ -170,6 +170,25 @@ def _write_json(path, value):
         handle.write("\n")
 
 
+def _remove_older_versions(root, current_version):
+    versions_root = root / "versions"
+    resolved_root = root.resolve()
+    resolved_versions_root = versions_root.resolve()
+    if resolved_versions_root.parent != resolved_root or resolved_versions_root.name != "versions":
+        raise ValueError("Certitude versions directory must be inside the output directory")
+
+    version_pattern = r"\d{8}T\d{6}Z-[a-f0-9]{12}"
+    for entry in resolved_versions_root.iterdir():
+        if entry.name == current_version or not re.fullmatch(version_pattern, entry.name):
+            continue
+        if entry.is_symlink():
+            entry.unlink()
+        elif entry.is_dir():
+            if entry.resolve().parent != resolved_versions_root:
+                raise ValueError("Certitude version directory escaped its versions directory")
+            shutil.rmtree(entry)
+
+
 def publish_dataset(manifest, scopes, facts, *, output_dir="public/data/certitude"):
     validate_dataset(manifest, scopes, facts)
     version = manifest["datasetVersion"]
@@ -193,6 +212,7 @@ def publish_dataset(manifest, scopes, facts, *, output_dir="public/data/certitud
         os.rename(staging, destination)
         _write_json(temporary_manifest, manifest)
         os.replace(temporary_manifest, root / "manifest.json")
+        _remove_older_versions(root, version)
     finally:
         # Only the uniquely created, verified staging path can be removed here.
         if staging.exists() and staging.resolve().is_relative_to(root) and staging.name.startswith(".staging-"):

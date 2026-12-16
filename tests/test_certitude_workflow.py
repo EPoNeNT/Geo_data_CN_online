@@ -56,9 +56,11 @@ class CertitudeWorkflowTests(unittest.TestCase):
         self.assertIn('crawl-certitude:', TEXT)
         self.assertIn('python generate_certitude.py', TEXT)
         self.assertIn('cp public/data/*.json /tmp/Geodataing/public/data/', TEXT)
-        self.assertIn('cp -R public/data/certitude/. /tmp/Geodataing/public/data/certitude/', TEXT)
-        self.assertIn('if [ -d public/data/certitude ]; then', TEXT)
-        self.assertNotIn('rm -rf /tmp/Geodataing/public/data/certitude', TEXT)
+        deploy = job_block('generate-data').split('Push to Geodataing repository', 1)[1]
+        self.assertIn('if [ ! -f public/data/certitude/manifest.json ]; then', deploy)
+        self.assertIn('git -C /tmp/Geodataing remote get-url origin', deploy)
+        self.assertIn('rm -rf /tmp/Geodataing/public/data/certitude', deploy)
+        self.assertIn('cp -R public/data/certitude/. /tmp/Geodataing/public/data/certitude/', deploy)
 
 
     def test_collection_is_separate_and_generation_waits_for_it(self):

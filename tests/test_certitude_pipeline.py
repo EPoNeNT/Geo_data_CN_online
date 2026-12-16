@@ -53,7 +53,8 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual((root / "manifest.json").read_bytes(), original)
             second = build_dataset([], {})
             publish_dataset(*second, output_dir=root)
-            self.assertTrue((root / "versions" / first[0]["datasetVersion"]).is_dir())
+            self.assertFalse((root / "versions" / first[0]["datasetVersion"]).exists())
+            self.assertTrue((root / "versions" / second[0]["datasetVersion"]).is_dir())
             self.assertEqual(json.loads((root / "manifest.json").read_text())["datasetVersion"], second[0]["datasetVersion"])
 
 

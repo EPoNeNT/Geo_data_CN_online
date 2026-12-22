@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
+from itertools import groupby
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+
+from psycopg2.extras import execute_batch
+from runtime_utils import run_db_batch
 
 
 def _valid_counter_pair(record):
@@ -200,14 +205,69 @@ def merge_checker(previous, incoming, last_attempt_at=None, error_code=None, fre
 
 
 class CertitudeStore:
-    def __init__(self, connection):
+    def __init__(self, connection, connection_factory=None):
         self.connection = connection
+        self._connection_factory = connection_factory
+        self._pending = None
+
+    def reconnect(self):
+        self.connection.close()
+        self.connection = self._connection_factory()
+
+    def commit(self):
+        self.connection.commit()
+
+    @contextmanager
+    def batch(self):
+        """Collect serialized writes without opening a transaction until flush."""
+        if self._pending is not None:
+            raise RuntimeError("Nested Certitude batch")
+        statements = self._pending = []
+        try:
+            yield
+        finally:
+            self._pending = None
+        if statements:
+            self._write(statements)
+
+    def _write(self, statements):
+        if self._pending is not None:
+            self._pending.extend(statements)
+            return
+
+        def execute():
+            cursor = self.connection.cursor()
+            try:
+                # Group only consecutive statements. Checkpoints must remain last.
+                for sql, group in groupby(statements, key=lambda item: item[0]):
+                    params = [item[1] for item in group]
+                    if len(params) == 1:
+                        cursor.execute(sql, params[0])
+                    else:
+                        execute_batch(cursor, sql, params, page_size=50)
+            finally:
+                cursor.close()
+
+        try:
+            if self._connection_factory is not None:
+                run_db_batch(self, execute)
+            else:
+                execute()
+                self.commit()
+        except Exception:
+            if not getattr(self.connection, "closed", False):
+                self.connection.rollback()
+            raise
 
     def _run(self, query, params=None, fetch=False):
+        if not fetch:
+            return self._write([(query, params)])
+        if self._pending is not None:
+            raise RuntimeError("Cannot read during a buffered write batch")
         cursor = self.connection.cursor()
         try:
             cursor.execute(query, params)
-            rows = cursor.fetchall() if fetch else None
+            rows = cursor.fetchall()
             self.connection.commit()
             return rows
         except Exception:
@@ -310,15 +370,4 @@ class CertitudeStore:
                 "ON CONFLICT (checker_id, observed_at) DO NOTHING",
                 (checker_id, observed_at, json.dumps(snapshot_record, ensure_ascii=False)),
             ))
-        cursor = self.connection.cursor()
-        try:
-            for query, params in statements:
-                cursor.execute(query, params)
-            self.connection.commit()
-        except Exception:
-            self.connection.rollback()
-            raise
-        finally:
-            close = getattr(cursor, "close", None)
-            if close:
-                close()
+        self._write(statements)

@@ -3,6 +3,7 @@ import json
 import shutil
 import sys
 import unittest
+from contextlib import nullcontext
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,7 +24,9 @@ class FakeConnection:
 
 
 class FakeStore:
+    batch = nullcontext
     def __init__(self, connection):
+        self.connection = connection
         self.state = connection.state
 
     def ensure_schema(self):

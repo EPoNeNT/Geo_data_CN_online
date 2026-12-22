@@ -164,6 +164,7 @@ def index_activity(store, fetcher, candidates, checkers, *, page_limit=100, logg
                 logger.info("Certitude dashboard region started: region=%s resumed=%s page_limit=%s",
                             region, bool(cursor), page_limit)
             state = deepcopy(old)
+            pending_checkers = []
             clock_verified = bool(old.get("clockVerified", True)) if old.get("inProgress") else True
             all_known = bool(old.get("allTimesKnown", True)) if old.get("inProgress") else True
             session = open_session()
@@ -178,7 +179,11 @@ def index_activity(store, fetcher, candidates, checkers, *, page_limit=100, logg
                          "scanStartedAt": _iso(scan_start), "resumeUrl": next_url,
                          "clockVerified": clock_verified, "allTimesKnown": all_known,
                          "lastAttemptAt": _iso(_now()), "status": status, "errorCode": error}
-                store.save_activity_scan(scope, state)
+                with store.batch():
+                    for record in pending_checkers:
+                        store.save_checker(record)
+                    store.save_activity_scan(scope, state)
+                pending_checkers.clear()
 
             def process_page(bundle, previous_end=None):
                 nonlocal scan_start, clock_verified, all_known
@@ -220,7 +225,7 @@ def index_activity(store, fetcher, candidates, checkers, *, page_limit=100, logg
                                     windowStartAt=window["startAt"], windowEndAt=window["endAt"], scope=scope,
                                     dashboardSourceUrl=row["sourceUrl"], expectedCacheCode=parent,
                                     pending=bool(activity.get("pending") or should))
-                    store.save_checker(record)
+                    pending_checkers.append(record)
                     checkers[cid] = record
                     result["queued" if should else "skipped"] += 1
                 reached = bool(page["rows"] and cutoff and all_known and clock_verified and
@@ -263,7 +268,7 @@ def index_activity(store, fetcher, candidates, checkers, *, page_limit=100, logg
                         raise ValueError("invalid or repeated dashboard continuation URL")
                     visited.add(next_url)
                     cursor = next_url
-                    # Rows, including their pending flags, have already committed.
+                    # Commit pending flags and the continuation together before the next request.
                     save_state(next_url=cursor, status="partial")
                     if count >= page_limit:
                         result["partialRegions"].append(region)

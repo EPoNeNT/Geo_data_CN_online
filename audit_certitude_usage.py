@@ -88,15 +88,16 @@ def _needs_rule_recheck(record):
             and (not isinstance(version, int) or version < USAGE_RULE_VERSION))
 
 
-def collect(connection, *, apply_exclusions=False, limit=0, restart=False,
+def collect(connection, *, store=None, apply_exclusions=False, limit=0, restart=False,
             output_dir=".runtime/certitude-usage-audit", fetcher=None, logger=None,
             session_factory=create_geocaching_session):
     """Discover known checkers, inspect cache descriptions, and checkpoint every result."""
     if limit < 0:
         raise ValueError("limit must be nonnegative")
-    store = CertitudeStore(connection)
+    if store is None:
+        store = CertitudeStore(connection)
     store.ensure_schema()
-    candidates = load_candidates(connection)
+    candidates = load_candidates(store.connection)
     candidate_codes = {row["code"].strip().upper() for row in candidates}
     checkers = store.load_checkers()
     audits = deepcopy(store.load_usage_audits())
@@ -202,10 +203,11 @@ def collect(connection, *, apply_exclusions=False, limit=0, restart=False,
                 updated["autoExclusionReason"] = (
                     "完整藏点描述中未发现 Certitude 引用，且已有创建验证页的证据；核验时间：" + updated["checkedAt"]
                     if candidate_excluded else None)
-            store.save_usage_audit(code, updated)
-            audits[code] = updated
             scan.update(lastAttemptAt=_now(), attempted=attempted)
-            store.save_activity_scan(SCOPE, deepcopy(scan))
+            with store.batch():
+                store.save_usage_audit(code, updated)
+                store.save_activity_scan(SCOPE, deepcopy(scan))
+            audits[code] = updated
             linked += status == "linked"
             not_linked += status == "not_linked"
             unknown_count += status == "unknown"
@@ -296,9 +298,12 @@ def main():
     if args.limit < 0:
         parser.error("--limit must be nonnegative")
     logger = setup_logging("audit_certitude_usage.log")
-    connection = connect_postgres(require_env("DATABASE_URL"), logger=logger)
+    def connect():
+        return connect_postgres(require_env("DATABASE_URL"), logger=logger)
+
+    store = CertitudeStore(connect(), connection_factory=connect)
     try:
-        report = collect(connection, apply_exclusions=args.apply_exclusions, limit=args.limit,
+        report = collect(store.connection, store=store, apply_exclusions=args.apply_exclusions, limit=args.limit,
                          restart=args.restart, output_dir=args.output_dir, logger=logger)
         if report["discoveryFailed"] or report["retryPending"]:
             stopped = report.get("stopReason") or {}
@@ -307,7 +312,7 @@ def main():
                          stopped.get("cacheCode"), stopped.get("reason"))
             raise SystemExit(1)
     finally:
-        connection.close()
+        store.connection.close()
 
 
 if __name__ == "__main__":

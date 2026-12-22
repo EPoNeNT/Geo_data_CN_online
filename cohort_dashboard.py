@@ -300,28 +300,27 @@ def build_cohort_query() -> str:
        AND e.log_type IN ({engagement_types})
       GROUP BY d.guid, d.first_engagement_date
     ),
-    first_engagement_cache_history AS (
-      SELECT
-        fel.guid,
-        c.placed_date::date AS first_engagement_cache_placed_date,
-        MAX(h.visited::date) FILTER (
-          WHERE h.log_type = 'Found it'
-            AND COALESCE(h.log_type, '') <> 'deleted'
-            AND h.visited IS NOT NULL
-            AND h.visited::date < fel.first_engagement_date
-        ) AS first_engagement_cache_prior_found,
-        COUNT(*) FILTER (
-          WHERE h.log_type = 'Didn''t find it'
-            AND COALESCE(h.log_type, '') <> 'deleted'
-            AND h.visited IS NOT NULL
-            AND h.visited::date >= fel.first_engagement_date - INTERVAL '90 days'
-            AND h.visited::date < fel.first_engagement_date
-        )::int AS first_engagement_cache_prior_dnf_90
+    prior_activity AS MATERIALIZED (
+      SELECT fel.guid, fel.first_engagement_cache,
+        MAX(h.visited::date) FILTER (WHERE h.log_type = 'Found it') AS first_engagement_cache_prior_found,
+        COUNT(*) FILTER (WHERE h.log_type = 'Didn''t find it')::int AS first_engagement_cache_prior_dnf_90
       FROM first_engagement_locations fel
-      JOIN caches c ON c.code = fel.first_engagement_cache
       LEFT JOIN logs h ON h.gc_code = fel.first_engagement_cache
-      WHERE fel.first_engagement_cache_count = 1
-      GROUP BY fel.guid, c.placed_date, fel.first_engagement_date
+        AND h.log_type IN ('Found it', 'Didn''t find it') AND h.visited IS NOT NULL
+        -- Keep the time window per log type. A separate range predicate can
+        -- trigger a date-index scan for each player instead of one hash join.
+        AND CASE h.log_type
+              WHEN 'Found it' THEN h.visited::date < fel.first_engagement_date
+              WHEN 'Didn''t find it' THEN h.visited::date < fel.first_engagement_date
+                AND h.visited::date >= fel.first_engagement_date - 90
+            END
+      WHERE fel.first_engagement_cache IS NOT NULL
+      GROUP BY fel.guid, fel.first_engagement_cache
+    ),
+    first_engagement_cache_history AS (
+      SELECT a.*, c.placed_date::date AS first_engagement_cache_placed_date
+      FROM prior_activity a
+      JOIN caches c ON c.code = a.first_engagement_cache
     )
     SELECT
       b.cohort_month,

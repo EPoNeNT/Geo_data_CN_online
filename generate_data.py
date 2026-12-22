@@ -383,6 +383,8 @@ class DataGenerator:
         if not rows:
             return
 
+        rows.sort()
+
         self.ensure_user_avatar_table()
         self.ensure_live_connection()
         query = """
@@ -396,7 +398,7 @@ class DataGenerator:
         try:
             batch_size = max(1, AVATAR_UPSERT_BATCH_SIZE)
             for start in range(0, len(rows), batch_size):
-                self.cursor.executemany(query, sorted(rows)[start:start + batch_size])
+                self.cursor.executemany(query, rows[start:start + batch_size])
             self.conn.commit()
         except Exception as e:
             if self.conn:

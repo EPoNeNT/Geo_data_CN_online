@@ -1,5 +1,6 @@
 import sys
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ class Session:
 
 
 class Store:
+    batch = nullcontext
     def __init__(self, scans=None): self.scans = dict(scans or {}); self.events = []; self.saved_checkers = []
     def load_activity_scans(self): return self.scans
     def save_checker(self, row): self.saved_checkers.append(dict(row)); self.events.append(("checker", row["checkerId"]))

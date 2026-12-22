@@ -1,5 +1,6 @@
 import sys
 import unittest
+from contextlib import nullcontext
 import json
 from unittest.mock import patch
 from datetime import datetime, timezone
@@ -122,6 +123,7 @@ class FakeFetcher:
 
 
 class FakeStore:
+    batch = nullcontext
     def __init__(self, scans=None): self.scans = scans or {}; self.events = []
     def load_activity_scans(self): return self.scans
     def save_checker(self, rec): self.events.append(("checker", rec["checkerId"]))

@@ -96,6 +96,7 @@ def index_publications(store, fetcher, candidates, checkers, *, page_limit=100, 
         cutoff = _time(old.get("publicationCoveredThroughAt")) if same_candidates else None
         all_known = bool(old.get("allTimesKnown", True)) if resuming else True
         state = deepcopy(old)
+        pending_checkers = []
         region_pages_start = result["pages"]
         session = open_session()
         if logger:
@@ -110,7 +111,11 @@ def index_publications(store, fetcher, candidates, checkers, *, page_limit=100, 
                          candidateFingerprint=candidate_fingerprint,
                          lastAttemptAt=_iso(_now()), errorCode=error, allTimesKnown=all_known,
                          scanNewestPublishedAt=_iso(frozen_head), publicationCoveredThroughAt=_iso(through))
-            store.save_activity_scan(scope, deepcopy(state))
+            with store.batch():
+                for record in pending_checkers:
+                    store.save_checker(record)
+                store.save_activity_scan(scope, deepcopy(state))
+            pending_checkers.clear()
 
         def read(url, country, payload=None):
             if payload is None:
@@ -151,7 +156,7 @@ def index_publications(store, fetcher, candidates, checkers, *, page_limit=100, 
                     source="publication_list", sourceUrl=row["sourceUrl"],
                     dashboardCacheCode=parent, publishedAt=row.get("publishedAt"), region=region)
                 if record != previous:
-                    store.save_checker(record)
+                    pending_checkers.append(record)
                 checkers[cid] = record
                 result["queued" if retry else "skipped"] += 1
             reached = bool(times and cutoff and all_known and max(valid_times) < cutoff)

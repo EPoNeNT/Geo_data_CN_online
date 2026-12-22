@@ -180,12 +180,14 @@ def _retry_after_seconds(value):
             return None
 
 
-def collect(connection, *, activity_page_limit=100, publication_page_limit=100, fetcher=None, logger=None):
-    store = CertitudeStore(connection)
+def collect(connection, *, store=None, activity_page_limit=100, publication_page_limit=100, fetcher=None, logger=None):
+    if store is None:
+        store = CertitudeStore(connection)
     store.ensure_schema()
-    candidates = load_candidates(connection)
+    candidates = load_candidates(store.connection)
     checkers = store.load_checkers()
     usage_audits = store.load_usage_audits()
+    audit_index = _index_audit_links(usage_audits)
     candidate_codes = {row["code"] for row in candidates}
     fetcher = fetcher or BoundedFetcher()
     if logger:
@@ -264,11 +266,12 @@ def collect(connection, *, activity_page_limit=100, publication_page_limit=100, 
             if fresh.get("counterObservedAt"):
                 snapshot = {key: fresh.get(key) for key in ("checkerId", "successCount", "failureCount", "publicSolverCount", "solverListCoverage", "solverListObservedAt", "latestActivityAt")}
                 snapshot["observedAt"] = fresh["counterObservedAt"]
-            store.save_checker(merged, snapshot=snapshot)
+            with store.batch():
+                store.save_checker(merged, snapshot=snapshot)
+                _save_audit_link_result(store, audit_index, source_url, now, checker=merged)
             checkers[cid] = merged
             fetched_ids.add(cid)
             valid_reads += 1
-            _save_audit_link_result(store, usage_audits, source_url, now, checker=merged)
         except (FetchError, ValueError) as exc:
             detail_failed += 1
             error = str(exc) if isinstance(exc, FetchError) else "checker_parse_failed"
@@ -278,16 +281,17 @@ def collect(connection, *, activity_page_limit=100, publication_page_limit=100, 
                                sorted(known_ids), parsed_source.scheme, parsed_source.hostname,
                                parsed_source.path, error, getattr(exc, "metadata", {}))
             # Keep failed, previously discovered but unverified links visible in storage.
-            for cid in known_ids:
-                if cid in checkers:
-                    failed = merge_checker(checkers[cid], None, last_attempt_at=now, error_code=error,
-                                           freshness_hours=float(os.getenv("CERTITUDE_FRESHNESS_HOURS", "48")))
-                    failed.setdefault("activity", {})["pending"] = True
-                    if getattr(exc, "metadata", None):
-                        failed.setdefault("crawl", {})["errorResponse"] = dict(exc.metadata)
-                    store.save_checker(failed)
-                    checkers[cid] = failed
-            _save_audit_link_result(store, usage_audits, source_url, now, error=error)
+            with store.batch():
+                for cid in known_ids:
+                    if cid in checkers:
+                        failed = merge_checker(checkers[cid], None, last_attempt_at=now, error_code=error,
+                                               freshness_hours=float(os.getenv("CERTITUDE_FRESHNESS_HOURS", "48")))
+                        failed.setdefault("activity", {})["pending"] = True
+                        if getattr(exc, "metadata", None):
+                            failed.setdefault("crawl", {})["errorResponse"] = dict(exc.metadata)
+                        store.save_checker(failed)
+                        checkers[cid] = failed
+                _save_audit_link_result(store, audit_index, source_url, now, error=error)
         if logger and (detail_processed % 25 == 0 or detail_processed == len(sources)):
             logger.info("Certitude detail progress: processed=%s successful=%s failed=%s skipped_aliases=%s",
                         detail_processed, valid_reads, detail_failed, detail_skipped)
@@ -304,19 +308,25 @@ def collect(connection, *, activity_page_limit=100, publication_page_limit=100, 
         raise RuntimeError("no_valid_checker_observation; previous publication retained")
 
 
-def _save_audit_link_result(store, audits, source_url, attempted_at, *, checker=None, error=None):
-    """Resolve audit-discovered URLs without changing description observation times."""
+def _index_audit_links(audits):
+    """Keep references to all matching links, including aliases and shared URLs."""
+    index = {}
     for code, audit in audits.items():
-        changed = False
         for link in audit.get("links", []):
-            if link.get("sourceUrl") != source_url:
-                continue
+            source = link.get("sourceUrl")
+            if source:
+                index.setdefault(source, {}).setdefault(code, (audit, []))[1].append(link)
+    return index
+
+
+def _save_audit_link_result(store, index, source_url, attempted_at, *, checker=None, error=None):
+    """Update each affected audit once without changing description observation times."""
+    for code, (audit, links) in index.get(source_url, {}).items():
+        for link in links:
             link.update(lastAttemptAt=attempted_at, errorCode=error)
             if checker is not None:
                 link.update(checkerId=checker["checkerId"], mappingStatus=checker.get("mappingStatus"))
-            changed = True
-        if changed:
-            store.save_usage_audit(code, audit)
+        store.save_usage_audit(code, audit)
 
 
 def main():
@@ -337,13 +347,16 @@ def main():
         startup_retry_delay=int(os.getenv("CERTITUDE_STARTUP_RETRY_DELAY_SECONDS", "600")),
     )
     logger = setup_logging("crawl_certitude.log")
-    connection = connect_postgres(require_env("DATABASE_URL"), logger=logger)
+    def connect():
+        return connect_postgres(require_env("DATABASE_URL"), logger=logger)
+
+    store = CertitudeStore(connect(), connection_factory=connect)
     try:
-        collect(connection, activity_page_limit=args.activity_page_limit,
+        collect(store.connection, store=store, activity_page_limit=args.activity_page_limit,
                 publication_page_limit=args.publication_page_limit, logger=logger,
                 fetcher=fetcher)
     finally:
-        connection.close()
+        store.connection.close()
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +17,8 @@ def page(code, body="Description text"):
 
 
 class Store:
+    batch = nullcontext
+    connection = None
     def __init__(self, candidates, checkers=None, audits=None):
         self.candidates, self.checkers, self.audits = candidates, checkers or {}, audits or {}
         self.saved = []

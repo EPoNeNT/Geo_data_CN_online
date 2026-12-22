@@ -20,6 +20,7 @@ from psycopg2.extras import execute_batch
 from runtime_utils import (
     AuthenticationError,
     connect_postgres,
+    run_db_batch,
     is_login_url,
     looks_like_login_page,
     optional_cookie,
@@ -347,20 +348,8 @@ class DatabaseManager:
                     cache_data.get('owner_guid'),
                 ))
 
-            max_retries = 3
-            for attempt in range(max_retries):
-                try:
-                    execute_batch(self.cursor, insert_query, params, page_size=25)
-                    break  # 成功则跳出重试循环
-                except psycopg2.OperationalError as e:
-                    if attempt < max_retries - 1:
-                        logger.warning(f"批量插入失败，尝试重新连接 ({attempt + 1}/{max_retries})...")
-                        self.reconnect()
-                    else:
-                        logger.error(f"批量插入失败: {e}")
-                        raise
+            execute_batch(self.cursor, insert_query, params, page_size=25)
 
-    
     def get_cache_statuses_batch(self, codes: List[str]) -> Dict[str, int]:
         """批量获取缓存状态"""
         if not codes:
@@ -396,24 +385,15 @@ class DatabaseManager:
         
         return result
     
-    def update_cache_status(self, code: str, status: int):
-        """更新 cache 状态"""
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                self.cursor.execute("""
-                    UPDATE caches SET cache_status = %s
-                    WHERE code = %s
-                """, (status, code))
-                return
-            except psycopg2.OperationalError as e:
-                if attempt < max_retries - 1:
-                    logger.warning(f"更新 cache 状态失败，尝试重新连接 ({attempt + 1}/{max_retries})...")
-                    self.reconnect()
-                else:
-                    logger.error(f"更新 cache 状态失败: {e}")
-                    raise
-    
+    def save_status_batch(self, updates):
+        def write_batch():
+            for code, status in updates:
+                self.cursor.execute(
+                    "UPDATE caches SET cache_status = %s WHERE code = %s", (status, code)
+                )
+
+        run_db_batch(self, write_batch)
+
     def commit(self):
         """提交事务"""
         self.conn.commit()
@@ -868,7 +848,7 @@ def backfill_missing_coordinates(db: DatabaseManager) -> int:
         return 0
 
     logger.info("坐标回填：发现 %s 个缺少坐标的缓存", len(codes))
-    updated = 0
+    updates = []
 
     for i, code in enumerate(codes):
         ld = _fetch_detail_page_jsonld(code)
@@ -881,23 +861,19 @@ def backfill_missing_coordinates(db: DatabaseManager) -> int:
         lat = float(loc["latitude"])
         lng = float(loc["longitude"])
         owner_guid = ld.get("owner_guid")
-        if owner_guid:
-            db.cursor.execute(
-                "UPDATE caches SET latitude = %s, longitude = %s, owner_guid = %s WHERE code = %s",
-                (round(lat, 6), round(lng, 6), owner_guid, code),
-            )
-        else:
-            db.cursor.execute(
-                "UPDATE caches SET latitude = %s, longitude = %s WHERE code = %s",
-                (round(lat, 6), round(lng, 6), code),
-            )
-        updated += 1
-        logger.info("坐标回填 [%s/%s] %s: 坐标更新为 (%s, %s)%s", i + 1, len(codes), code, lat, lng,
+        updates.append((round(lat, 6), round(lng, 6), owner_guid or None, code))
+        logger.info("坐标回填 [%s/%s] %s: 待更新坐标为 (%s, %s)%s", i + 1, len(codes), code, lat, lng,
                     f" owner_guid={owner_guid}" if owner_guid else "")
         time.sleep(random.uniform(0.5, 1.0))
 
-    if updated:
-        db.commit()
+    updated = len(updates)
+    if updates:
+        run_db_batch(db, lambda: execute_batch(
+            db.cursor,
+            "UPDATE caches SET latitude = %s, longitude = %s, "
+            "owner_guid = COALESCE(%s, owner_guid) WHERE code = %s",
+            updates,
+        ))
     logger.info("坐标回填：完成，成功更新 %s/%s 个缓存", updated, len(codes))
     return updated
 
@@ -1077,14 +1053,6 @@ def run_crawler():
                 loop_stats['process'] += process_elapsed
                 loop_stats['process_count'] += 1
 
-                # 将这一网格的变更数据批量写入数据库
-                upsert_start = time.perf_counter()
-                if updated_caches:
-                    db.upsert_caches_batch(updated_caches)
-                upsert_elapsed = time.perf_counter() - upsert_start
-                loop_stats['upsert'] += upsert_elapsed
-                loop_stats['upsert_count'] += 1
-
                 # 新 cache 的 owner_guid 在 map API 中不返回，需从详情页提取
                 guid_start = time.perf_counter()
                 new_without_guid = [c for c in updated_caches if c.get('code') in new_codes and not c.get('owner_guid')]
@@ -1094,14 +1062,18 @@ def run_crawler():
                         guid = _extract_owner_guid_from_detail_page(code, cache_record.get('premium_only', False))
                         if guid:
                             cache_record['owner_guid'] = guid
-                            db.cursor.execute(
-                                "UPDATE caches SET owner_guid = %s WHERE code = %s AND owner_guid IS NULL",
-                                (guid, code))
-                    db.conn.commit()
                     logger.info(f"  回填 {len([c for c in new_without_guid if c.get('owner_guid')])}/{len(new_without_guid)} 个新 cache 的 owner GUID")
                 guid_elapsed = time.perf_counter() - guid_start
                 loop_stats['guid'] += guid_elapsed
                 loop_stats['guid_count'] += 1
+
+                # 将这一页的变更数据批量写入数据库
+                upsert_start = time.perf_counter()
+                if updated_caches:
+                    run_db_batch(db, lambda: db.upsert_caches_batch(updated_caches))
+                upsert_elapsed = time.perf_counter() - upsert_start
+                loop_stats['upsert'] += upsert_elapsed
+                loop_stats['upsert_count'] += 1
 
                 if (
                     len(results) < PAGE_SIZE
@@ -1126,7 +1098,6 @@ def run_crawler():
                     f"  网格 {grid_name} 爬取 {grid_crawled} 与 API total {grid_total} 不一致"
                 )
 
-            db.commit()
             grid_elapsed = time.perf_counter() - grid_start
             logger.info(f"  网格 {grid_name} 完成: 爬取 {grid_crawled} 个（total {grid_total}），耗时 {grid_elapsed:.1f}s")
             logger.info(f"  新增: {new_in_grid}, 更新: {updated_in_grid}")
@@ -1236,11 +1207,7 @@ def run_crawler():
 
             if status_only_updates:
                 logger.info(f"更新 {len(status_only_updates)} 个潜在归档缓存的状态字段...")
-                for gc_code, status in status_only_updates:
-                    db.update_cache_status(gc_code, status)
-
-            if status_only_updates:
-                db.commit()
+                db.save_status_batch(status_only_updates)
                 logger.info(
                     f"潜在归档缓存状态检查完成：状态更新 {len(status_only_updates)} 个，"
                     f"无变化 {unchanged_potential} 个，检查失败 {failed_preview_count} 个"

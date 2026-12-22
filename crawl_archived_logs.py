@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg2
 
+from runtime_utils import run_db_batch
+
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -446,15 +448,14 @@ def flush_batch(
     if not pending_logs and not pending_codes:
         return 0, {}
 
-    changed_logs = 0
-    changed_cache_summary: ChangedCacheSummary = {}
+    def write_batch():
+        summary = summarize_changed_logs_by_cache(db, pending_logs) if pending_logs else {}
+        counts = db.write_log_batch(pending_logs, pending_codes, today_str)
+        return summary, counts
+
+    changed_cache_summary, (inserted, updated) = run_db_batch(db, write_batch)
+    changed_logs = inserted + updated
     if pending_logs:
-        changed_cache_summary = summarize_changed_logs_by_cache(db, pending_logs)
-        inserted, updated = db.smart_upsert_logs(
-            pending_logs,
-            complete_cache_codes=set(pending_codes),
-        )
-        changed_logs = inserted + updated
         logger.info(
             "Batch logs upserted: raw %s, inserted %s, updated %s, changed %s",
             len(pending_logs),
@@ -479,10 +480,6 @@ def flush_batch(
                 candidate_changed_logs,
             )
 
-    if pending_codes:
-        db.batch_update_logs_crawled_at(pending_codes, today_str)
-
-    db.commit()
     state["completed"].update(pending_completed)
     state["stats"]["success"] = len(state["completed"])
     state["stats"]["logsChanged"] = state["stats"].get("logsChanged", 0) + changed_logs

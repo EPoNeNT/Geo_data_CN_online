@@ -166,6 +166,26 @@ def setup_logging(log_filename: str) -> logging.Logger:
     return logging.getLogger(__name__)
 
 
+def run_db_batch(db, write_batch):
+    """Replay all idempotent writes after disconnect, including uncertain commits.
+
+    The callback must read current database state on each attempt and leave
+    committing, checkpointing and other external effects to its caller.
+    """
+    import psycopg2
+
+    for attempt in range(1, 4):
+        try:
+            result = write_batch()
+            db.commit()
+            return result
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            if attempt == 3:
+                raise
+            logging.warning("Database batch interrupted. Reconnecting and replaying (%s/3)", attempt + 1)
+            db.reconnect()
+
+
 def connect_postgres(database_url: str, logger: logging.Logger | None = None, **kwargs):
     """Connect to Postgres with retries for transient CI/Neon network failures."""
     import psycopg2

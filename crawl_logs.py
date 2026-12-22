@@ -23,6 +23,7 @@ from runtime_utils import (
     AuthenticationError,
     AccessChallengeError,
     connect_postgres,
+    run_db_batch,
     create_geocaching_session,
     is_login_url,
     looks_like_login_page,
@@ -375,25 +376,10 @@ class DatabaseManager:
         if not codes:
             return
 
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                self.cursor.execute(
-                    """
-                    UPDATE caches SET logs_crawled_at = %s WHERE code = ANY(%s)
-                    """,
-                    (crawl_date, codes),
-                )
-                return
-            except psycopg2.OperationalError as e:
-                if attempt < max_retries - 1:
-                    logger.warning(
-                        f"批量更新 logs_crawled_at 失败，尝试重新连接 ({attempt + 1}/{max_retries})..."
-                    )
-                    self.reconnect()
-                else:
-                    logger.error(f"批量更新 logs_crawled_at 失败: {e}")
-                    raise
+        self.cursor.execute(
+            "UPDATE caches SET logs_crawled_at = %s WHERE code = ANY(%s)",
+            (crawl_date, codes),
+        )
 
     def get_existing_logs_for_caches(self, gc_codes: List[str]) -> List[dict]:
         """Load event rows and ID-less legacy rows for the incoming cache batch."""
@@ -590,21 +576,13 @@ class DatabaseManager:
         return len(to_insert), len(updates)
 
     def commit(self):
-        """提交事务。"""
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                self.conn.commit()
-                return
-            except psycopg2.OperationalError as e:
-                if attempt < max_retries - 1:
-                    logger.warning(
-                        f"提交事务失败，尝试重新连接 ({attempt + 1}/{max_retries})..."
-                    )
-                    self.reconnect()
-                else:
-                    logger.error(f"提交事务失败: {e}")
-                    raise
+        self.conn.commit()
+
+    def write_log_batch(self, logs, codes, today):
+        """Write both parts of a batch on the current connection."""
+        counts = self.smart_upsert_logs(logs, complete_cache_codes=set(codes)) if logs else (0, 0)
+        self.batch_update_logs_crawled_at(codes, today)
+        return counts
 
 
 def make_headers(cookie: str = "") -> dict:
@@ -834,6 +812,19 @@ def crawl_cache_group(
     failed_caches = []
     LOG_UPLOAD_THRESHOLD = 2000
 
+    def flush_pending():
+        if not crawled_codes:
+            return 0
+        inserted, updated = run_db_batch(
+            db, lambda: db.write_log_batch(all_logs, crawled_codes, today_str)
+        )
+        logger.info("%s batch committed: %s logs, %s inserted, %s updated",
+                    group_name, len(all_logs), inserted, updated)
+        all_logs.clear()
+        crawled_codes.clear()
+        return inserted + updated
+
+
     consecutive_token_failures = 0
     MAX_CONSECUTIVE_TOKEN_FAILURES = 5
     MAX_PUBLIC_PAGE_RETRIES = 3
@@ -967,29 +958,9 @@ def crawl_cache_group(
                     logger.error(f"  出错: {e}，重试次数已用完")
 
         if len(all_logs) >= LOG_UPLOAD_THRESHOLD:
-            if all_logs:
-                inserted, updated = db.smart_upsert_logs(
-                    all_logs,
-                    complete_cache_codes=set(crawled_codes),
-                )
-                logs_count += (inserted + updated)
-                logger.info(f"{group_name} 组处理 {len(all_logs)} 条原始 logs: 新增 {inserted} 条, 更新 {updated} 条 (净增 {inserted+updated} 条)")
-                all_logs = []
-            db.batch_update_logs_crawled_at(crawled_codes, today_str)
-            crawled_codes = []
-            db.commit()
+            logs_count += flush_pending()
 
-    if all_logs:
-        inserted, updated = db.smart_upsert_logs(
-            all_logs,
-            complete_cache_codes=set(crawled_codes),
-        )
-        logs_count += (inserted + updated)
-        logger.info(f"{group_name} 组处理 {len(all_logs)} 条原始 logs: 新增 {inserted} 条, 更新 {updated} 条 (净增 {inserted+updated} 条)")
-    if crawled_codes:
-        db.batch_update_logs_crawled_at(crawled_codes, today_str)
-
-    db.commit()
+    logs_count += flush_pending()
 
     logger.info(f"{group_name} 组处理完成: {success_count}个cache, 新增 logs {logs_count}")
     return {

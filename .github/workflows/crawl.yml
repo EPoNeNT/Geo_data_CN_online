@@ -404,18 +404,28 @@ jobs:
           LOG_TO_FILE: '1'
 
       - name: Setup SSH deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.GEODATAING_DEPLOY_KEY }}
         run: |
+          umask 077
           mkdir -p ~/.ssh
-          echo "${{ secrets.GEODATAING_DEPLOY_KEY }}" > ~/.ssh/geodataing_deploy
-          chmod 600 ~/.ssh/geodataing_deploy
-          cat >> ~/.ssh/config << 'EOF'
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/geodataing_deploy
+          # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+          cat > ~/.ssh/geodataing_hosts << 'EOF'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          EOF
+          cat > ~/.ssh/geodataing_config << 'EOF'
           Host github.com
             IdentityFile ~/.ssh/geodataing_deploy
-            StrictHostKeyChecking no
+            IdentitiesOnly yes
+            UserKnownHostsFile ~/.ssh/geodataing_hosts
+            GlobalKnownHostsFile /dev/null
+            StrictHostKeyChecking yes
           EOF
 
       - name: Push to Geodataing repository
         run: |
+          export GIT_SSH_COMMAND="ssh -F $HOME/.ssh/geodataing_config"
           git clone git@github.com:EPoNeNT/Geodataing.git /tmp/Geodataing
           mkdir -p /tmp/Geodataing/public/data
           if [ ! -f public/data/certitude/manifest.json ]; then

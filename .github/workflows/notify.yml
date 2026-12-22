@@ -25,13 +25,17 @@ jobs:
 
       - name: Notify
         env:
+          REQUEST_ID: ${{ inputs.request_id }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           NOTIFY_SENDER: ${{ secrets.NOTIFY_SENDER }}
           NOTIFY_PASSWORD: ${{ secrets.NOTIFY_PASSWORD }}
           NOTIFY_RECEIVER: ${{ secrets.NOTIFY_RECEIVER }}
         run: |
-          if [ -n "${{ inputs.request_id }}" ]; then
-            python notify_series_requests.py --decision-request-id "${{ inputs.request_id }}"
-          else
+          if [[ -z "$REQUEST_ID" ]]; then
             python notify_series_requests.py
+          elif [[ "$REQUEST_ID" =~ ^0*[1-9][0-9]*$ ]]; then
+            python notify_series_requests.py --decision-request-id "$REQUEST_ID"
+          else
+            echo "Request ID must be a positive integer." >&2
+            exit 1
           fi

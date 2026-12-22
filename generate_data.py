@@ -694,9 +694,9 @@ class DataGenerator:
             EXTRACT(YEAR FROM placed_date)::int AS year,
             COUNT(*) FILTER (WHERE c.cache_status != 2)::int AS total,
             COUNT(*) FILTER (
-              WHERE placed_date::date <=
-                (date_trunc('year', make_date(EXTRACT(YEAR FROM placed_date)::int, 1, 1))::date
-                 + (CURRENT_DATE - date_trunc('year', CURRENT_DATE)::date))
+              -- Compare calendar dates so Feb 29 ends at Feb 28 in non-leap years.
+              WHERE (EXTRACT(MONTH FROM placed_date), EXTRACT(DAY FROM placed_date))
+                 <= (EXTRACT(MONTH FROM CURRENT_DATE), EXTRACT(DAY FROM CURRENT_DATE))
             )::int AS ytd_cache,
             COUNT(*) FILTER (WHERE c.cache_status = 2)::int AS archived
           FROM caches c

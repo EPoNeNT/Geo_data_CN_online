@@ -249,49 +249,7 @@ class DatabaseManager:
     
     def upsert_cache(self, cache_data: dict):
         """插入或更新 cache"""
-        self.cursor.execute("""
-            INSERT INTO caches (
-                id, name, code, premium_only, favorite_points,
-                geocache_type, container_type, difficulty, terrain,
-                cache_status, latitude, longitude, details_url,
-                placed_date, owner_username, last_found_date,
-                trackable_count, region, country, attributes, owner_guid
-            ) VALUES (
-                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
-            )
-            ON CONFLICT (code) DO UPDATE SET
-                name = EXCLUDED.name,
-                premium_only = EXCLUDED.premium_only,
-                favorite_points = EXCLUDED.favorite_points,
-                geocache_type = EXCLUDED.geocache_type,
-                container_type = EXCLUDED.container_type,
-                difficulty = EXCLUDED.difficulty,
-                terrain = EXCLUDED.terrain,
-                cache_status = EXCLUDED.cache_status,
-                latitude = EXCLUDED.latitude,
-                longitude = EXCLUDED.longitude,
-                details_url = EXCLUDED.details_url,
-                placed_date = EXCLUDED.placed_date,
-                owner_username = EXCLUDED.owner_username,
-                last_found_date = EXCLUDED.last_found_date,
-                trackable_count = EXCLUDED.trackable_count,
-                region = EXCLUDED.region,
-                country = EXCLUDED.country,
-                attributes = EXCLUDED.attributes,
-                owner_guid = EXCLUDED.owner_guid
-        """, (
-            cache_data['id'], cache_data['name'], cache_data['code'],
-            cache_data['premium_only'], cache_data['favorite_points'],
-            cache_data['geocache_type'], cache_data['container_type'],
-            cache_data['difficulty'], cache_data['terrain'],
-            cache_data['cache_status'], cache_data['latitude'],
-            cache_data['longitude'], cache_data['details_url'],
-            cache_data['placed_date'], cache_data['owner_username'],
-            cache_data['last_found_date'], cache_data['trackable_count'],
-            cache_data['region'], cache_data['country'],
-            json.dumps(cache_data['attributes']) if cache_data['attributes'] else None,
-            cache_data.get('owner_guid'),
-        ))
+        self.upsert_caches_batch([cache_data])
 
     def upsert_caches_batch(self, caches: List[dict]):
         """批量插入或更新 cache（分小批次避免超时）"""
@@ -316,6 +274,12 @@ class DatabaseManager:
                 difficulty = EXCLUDED.difficulty,
                 terrain = EXCLUDED.terrain,
                 cache_status = EXCLUDED.cache_status,
+                city = CASE
+                    WHEN caches.latitude IS DISTINCT FROM EXCLUDED.latitude
+                      OR caches.longitude IS DISTINCT FROM EXCLUDED.longitude
+                      OR caches.country IS DISTINCT FROM EXCLUDED.country
+                    THEN NULL ELSE caches.city
+                END,
                 latitude = EXCLUDED.latitude,
                 longitude = EXCLUDED.longitude,
                 details_url = EXCLUDED.details_url,
@@ -870,8 +834,9 @@ def backfill_missing_coordinates(db: DatabaseManager) -> int:
     if updates:
         run_db_batch(db, lambda: execute_batch(
             db.cursor,
-            "UPDATE caches SET latitude = %s, longitude = %s, "
-            "owner_guid = COALESCE(%s, owner_guid) WHERE code = %s",
+            "UPDATE caches SET latitude = %s, longitude = %s, city = NULL, "
+            "owner_guid = COALESCE(%s, owner_guid) WHERE code = %s "
+            "AND (latitude IS NULL OR longitude IS NULL)",
             updates,
         ))
     logger.info("坐标回填：完成，成功更新 %s/%s 个缓存", updated, len(codes))

@@ -72,15 +72,7 @@ SET city = CASE
         LIMIT 1
     )
 END
-WHERE (
-      p.city IS NULL
-      OR NULLIF(TRIM(p.city), '') IS NULL
-      OR p.country = 'Taiwan'
-  )
-  AND (
-      p.country IN ('Hong Kong', 'Macao', 'Taiwan')
-      OR (p.longitude IS NOT NULL AND p.latitude IS NOT NULL)
-  )
+WHERE NULLIF(TRIM(p.city), '') IS NULL
   AND p.longitude IS NOT NULL
   AND p.latitude IS NOT NULL;
 """

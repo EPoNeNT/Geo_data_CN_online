@@ -110,7 +110,9 @@ pip install -r requirements.txt
 
 排查报告将本轮已检查数（`checked`）、尚未检查数（`unchecked`）、请求失败且待重试数（`failed`）和已读取但待确认数（`unknown`）分别统计，`pending` 包含尚未检查、待重试及旧规则待复查项（`ruleRecheckPending`）。页面已明确登录、但正文触发登录或会员关键词判断时，只保留待确认，不当作账号失效中止；真正登录页或访问失败仍停止并说明藏点编号与原因。列表发现失败或仍有待重试请求时返回失败状态，已保存的断点不受影响，再次运行时不要勾选 `audit_restart` 即可续跑。
 
-本地跨进程保存普通账号 Cookie 续期时，可设置 `GEOCACHING_COOKIE_STATE_KEY` 为 Fernet 生成的 URL-safe Base64 密钥（44 个字符）。可用 `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` 生成，然后将密钥只放入本地 `.env` 或 GitHub Actions Secret `GEOCACHING_COOKIE_STATE_KEY`。末尾的 `=` 是密钥的一部分；`.env` 中可用双引号包裹整个值，复制到 Secret 时不包含外层引号。可选的 `GEOCACHING_COOKIE_STATE_FILE` 指定状态文件路径，默认 `.runtime/geocaching-auth/nonpremium.enc`。Actions 的 cache、logs、auth 诊断和独立归档日志 job 会恢复并保存该加密文件；常规 `crawl-certitude` job 不读取或保存这份状态，也不依赖 Geocaching Cookie。两个工作流共享缓存前缀和并发组，避免同时更新同一账号的续期状态。文件只以加密形式进入 Actions cache，`.runtime/` 已在 gitignore 中排除。更换 `GEOCOOKIE_NONPREMIUM` 会使旧状态失效并从新配置的 Cookie 开始。服务器是否续期由服务器决定；退出登录可能撤销会话，缓存过期或被驱逐后可能需要手动更新 Cookie。此机制不使用账号密码，也不在 workflow 中执行密码登录。
+跨运行保存 Cookie 续期使用 `GEOCACHING_COOKIE_STATE_KEY`，普通账号和 Premium 共用已有的密钥，各自保存加密文件。密钥可用 `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` 生成，只放入本地 `.env` 或同名 GitHub Actions Secret。末尾的 `=` 是密钥的一部分，复制时不要包含外层引号。本地可用 `GEOCACHING_COOKIE_STATE_FILE` 和 `GEOCACHING_PREMIUM_COOKIE_STATE_FILE` 分别指定路径，默认是 `.runtime/geocaching-auth/nonpremium.enc` 和 `.runtime/geocaching-auth/premium.enc`。
+
+常规和归档日志抓取以及 `diagnose-auth` 都会恢复并保存两个账号各自的加密状态。其他缓存抓取继续使用普通账号的状态。两个工作流使用同一并发组，避免同时更新同一账号。更换 `GEOCOOKIE_NONPREMIUM` 或 `GEOCOOKIE_PREMIUM` 只会使对应账号的旧状态失效。续期取决于 Geocaching 是否下发新的 Cookie。若会话已过期或被撤销，需要先更新对应的 Secret，再运行 `diagnose-auth` 验证。
 
 ## Certitude 每日静态数据
 
@@ -253,7 +255,7 @@ python test/fetch_first_find.py --limit 100
 - 每日定时任务：运行完整链路，包含 Certitude 采集和 `crawl_user_regdates.py`。
 - 每月定时任务：同样运行完整链路；日志阶段改为 `--full-active`，补齐 `last_found_date` 为空或早于一个月前的活跃缓存。
 
-独立归档工作流 `.github/workflows/crawl-archived-logs.yml` 每两周运行一次。手动运行 `Archived Logs Crawler` 时，`mode=crawl` 执行归档日志抓取，可选 `limit`；`mode=diagnose-auth` 仅对归档缓存 `GC1036Q` 检查两个账号的详情页和日志接口，不连接或写入数据库。两种模式都恢复、续期并保存普通账号的共享加密 Cookie 状态，使用已有的 `GEOCACHING_COOKIE_STATE_KEY` Secret。
+独立归档工作流 `.github/workflows/crawl-archived-logs.yml` 每两周运行一次。手动运行 `Archived Logs Crawler` 时，`mode=crawl` 执行归档日志抓取，可选 `limit`；`mode=diagnose-auth` 仅对归档缓存 `GC1036Q` 检查两个账号的详情页和日志接口，不连接或写入数据库。两种模式都使用两个账号各自的加密续期状态，使用已有的 `GEOCACHING_COOKIE_STATE_KEY` Secret。
 
 需要在 GitHub Secrets 中配置：
 
@@ -293,9 +295,9 @@ python diagnose_auth.py --env-file .env --compare-legacy --compare-full-cookie -
 
 在 Actions 中手动运行 `Geocache Crawler`，选择 `diagnose-auth` 模式，可在 Ubuntu runner 上用同一份 Secrets 对比旧请求头、精简 Cookie jar 和完整 Cookie jar 三种方式，判断跳转丢失或 Cookie 精简是否影响认证。完整 Cookie 仅用于诊断对照，正式爬虫仍沿用精简策略。该模式不会抓取并写入数据库，也不会生成或推送前端数据。
 
-诊断输出包含实际使用的变量名、运行环境、认证字段长度和分段结构、每次跳转是否带 `gspkauth`、登录/游客状态、服务器 Cookie 的有效期和是否更新，以及日志接口的返回条数。不会打印 Cookie 值、token 或页面正文。只有正式使用的精简 Cookie jar 方式检查通过才返回退出码 0。请同步本地和 Actions 的 Cookie 后再比较，避免把两份不同的 Cookie 当作环境差异。普通日志爬虫优先使用 `GEOCOOKIE_NONPREMIUM`，不存在时才读取 `GEOCACHING_COOKIE`；不读取 `REG_COOKIE`。`diagnose_auth.py` 只在明确指定 `--env-file` 时读取本地文件，并保留已有进程环境变量的优先级。Actions 诊断的普通账号主请求可使用加密缓存中服务器续期后的 Cookie；旧请求头和完整 Cookie 对照仍使用配置的原始 Cookie，因此输出会注明两者可能来源不同。
+诊断输出包含实际使用的变量名、运行环境、认证字段长度和分段结构、每次跳转是否带 `gspkauth`、登录/游客状态、服务器 Cookie 的有效期和是否更新，以及日志接口的返回条数。不会打印 Cookie 值、token 或页面正文。只有正式使用的精简 Cookie jar 方式检查通过才返回退出码 0。请同步本地和 Actions 的 Cookie 后再比较，避免把两份不同的 Cookie 当作环境差异。普通日志爬虫优先使用 `GEOCOOKIE_NONPREMIUM`，不存在时才读取 `GEOCACHING_COOKIE`；不读取 `REG_COOKIE`。`diagnose_auth.py` 只在明确指定 `--env-file` 时读取本地文件，并保留已有进程环境变量的优先级。Actions 诊断的两个账号都可使用各自加密缓存中服务器续期后的 Cookie。旧请求头和完整 Cookie 对照仍使用配置的原始 Cookie。
 
-Cookie jar 能在单次进程内接受网站提供的续期。Actions 的常规爬取、诊断和独立归档日志 job 会通过加密缓存传递普通账号的续期状态，但网站是否续期由服务器决定，退出登录会撤销会话，缓存也可能过期或被驱逐。届时仍需手动更新 Cookie。工作流不保存账号密码、不自动登录；真实登录可能要求 CAPTCHA。
+Cookie jar 能在单次进程内接受网站提供的续期。退出登录可能撤销会话，Actions 缓存也可能过期或被清理。届时仍需手动更新 Cookie。工作流不保存账号密码、不自动登录；真实登录可能要求 CAPTCHA。
 
 Cookie 的有效期不保证会话在这段时间内一直有效；浏览器退出登录等操作可能使服务器提前拒绝复制给 Actions 的凭据。若同一账号在本地和 Actions 的三种请求方式下都失败，服务器清除了 `gspkauth`，而另一账号正常，应先重新获取失败账号的 Cookie，而不是反复重跑或修改字段。建议普通账号和 Premium 账号分别使用独立浏览器配置文件，减少通过退出登录切换账号；复制 Cookie 后保留对应会话。更新同名 Actions Secret 和本地 `.env` 后先运行 `diagnose-auth`，确认通过再恢复正常爬取。跨运行保存续期 Cookie 也不能保证恢复已被服务器拒绝的会话。
 

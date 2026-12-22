@@ -80,9 +80,10 @@ def response_metadata(response: requests.Response) -> dict:
     }
 
 
-def check_cookie(cookie: str, cache: str, legacy: bool = False, ignore_proxy: bool = False, full_cookie: bool = False, use_cookie_state: bool = False) -> dict:
+def check_cookie(cookie: str, cache: str, legacy: bool = False, ignore_proxy: bool = False,
+                 full_cookie: bool = False, use_cookie_state: bool = False, *, profile: str = "nonpremium") -> dict:
     session = requests.Session() if legacy or full_cookie else (
-        create_geocaching_session(cookie, profile="nonpremium") if use_cookie_state else create_geocaching_session(cookie)
+        create_geocaching_session(cookie, profile=profile) if use_cookie_state else create_geocaching_session(cookie)
     )
     if full_cookie:
         for name, value in parse_cookie_fields(cookie).items():
@@ -155,7 +156,7 @@ def main() -> int:
     parser.add_argument("--compare-legacy", action="store_true", help="Also test the previous fixed-header behavior")
     parser.add_argument("--compare-full-cookie", action="store_true", help="Also check whether discarded cookie fields affect authentication")
     parser.add_argument("--ignore-proxy", action="store_true", help="Diagnostic only: bypass environment proxy settings")
-    parser.add_argument("--use-cookie-state", action="store_true", help="Use encrypted renewed state for the nonpremium profile only")
+    parser.add_argument("--use-cookie-state", action="store_true", help="Use each profile's encrypted renewed state")
     args = parser.parse_args()
     if not re.fullmatch(r"GC[0-9A-Z]+", args.cache.upper()):
         parser.error("--cache must be a GC code")
@@ -183,7 +184,7 @@ def main() -> int:
             all_ok = False
             continue
         result = check_cookie(cookie, args.cache.upper(), ignore_proxy=args.ignore_proxy,
-                              use_cookie_state=args.use_cookie_state and profile == "nonpremium")
+                              use_cookie_state=args.use_cookie_state, profile=profile)
         print(json.dumps({"profile": profile, **result}), flush=True)
         all_ok = all_ok and result["ok"]
         if args.compare_legacy:

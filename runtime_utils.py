@@ -26,9 +26,9 @@ def create_geocaching_session(cookie: str, *, profile: str | None = None):
     from urllib3.util.retry import Retry
 
     session = None
-    if profile == "nonpremium":
+    if profile in {"nonpremium", "premium"}:
         from geocaching_auth_state import build_state_session
-        session = build_state_session(cookie)
+        session = build_state_session(cookie, profile=profile)
     if session is None:
         session = requests.Session()
         for name, value in parse_cookie_fields(minimize_cookie_value(cookie)).items():

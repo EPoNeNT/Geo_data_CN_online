@@ -150,6 +150,15 @@ jobs:
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           restore-keys: geocaching-basic-state-v1-
 
+      - name: Restore encrypted premium cookie state
+        if: env.GEOCACHING_COOKIE_STATE_KEY != ''
+        uses: actions/cache/restore@v5
+        continue-on-error: true
+        with:
+          path: .runtime/geocaching-auth/premium.enc
+          key: geocaching-premium-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          restore-keys: geocaching-premium-state-v1-
+
       - name: Install diagnostic dependencies
         run: pip install 'requests>=2.31.0' 'cryptography>=44.0.0'
 
@@ -163,6 +172,14 @@ jobs:
         with:
           path: .runtime/geocaching-auth/nonpremium.enc
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+
+      - name: Save encrypted premium cookie state
+        if: always() && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: .runtime/geocaching-auth/premium.enc
+          key: geocaching-premium-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
   crawl-caches:
     runs-on: ubuntu-latest
@@ -251,6 +268,15 @@ jobs:
           path: .runtime/geocaching-auth/nonpremium.enc
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           restore-keys: geocaching-basic-state-v1-
+
+      - name: Restore encrypted premium cookie state
+        if: env.GEOCACHING_COOKIE_STATE_KEY != ''
+        uses: actions/cache/restore@v5
+        continue-on-error: true
+        with:
+          path: .runtime/geocaching-auth/premium.enc
+          key: geocaching-premium-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          restore-keys: geocaching-premium-state-v1-
       
       - name: Run logs crawler
         run: |
@@ -278,6 +304,14 @@ jobs:
         with:
           path: .runtime/geocaching-auth/nonpremium.enc
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+
+      - name: Save encrypted premium cookie state
+        if: always() && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: .runtime/geocaching-auth/premium.enc
+          key: geocaching-premium-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
       
       - name: Upload logs on failure
         if: failure()

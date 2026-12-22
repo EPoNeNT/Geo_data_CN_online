@@ -555,7 +555,9 @@ def crawl_group_resumable(
                 break
 
             except AuthenticationError:
-                logger.exception("Authentication failed, stopping run")
+                secret = "GEOCOOKIE_PREMIUM" if group_name == "premium" else "GEOCOOKIE_NONPREMIUM"
+                logger.error("Authentication failed in %s group. Run diagnose-auth and replace %s if rejected.",
+                             group_name, secret)
                 batch_changed_logs, batch_changed_caches = flush_batch(
                     db,
                     state,

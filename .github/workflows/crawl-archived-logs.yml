@@ -92,6 +92,15 @@ jobs:
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           restore-keys: geocaching-basic-state-v1-
 
+      - name: Restore encrypted premium cookie state
+        if: (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.GEOCACHING_COOKIE_STATE_KEY != ''
+        uses: actions/cache/restore@v5
+        continue-on-error: true
+        with:
+          path: .runtime/geocaching-auth/premium.enc
+          key: geocaching-premium-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          restore-keys: geocaching-premium-state-v1-
+
       - name: Diagnose archived cache authentication
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'diagnose-auth'
         timeout-minutes: 10
@@ -117,6 +126,14 @@ jobs:
         with:
           path: .runtime/geocaching-auth/nonpremium.enc
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+
+      - name: Save encrypted premium cookie state
+        if: always() && (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          path: .runtime/geocaching-auth/premium.enc
+          key: geocaching-premium-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
       - name: Upload run artifacts
         if: always() && (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true')

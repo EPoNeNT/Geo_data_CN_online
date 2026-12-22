@@ -1,4 +1,4 @@
-"""Encrypted, optional persistence of the ordinary account's renewed Cookie."""
+"""Encrypted, optional persistence of renewed Geocaching Cookies."""
 
 import hashlib
 import json
@@ -21,16 +21,18 @@ from runtime_utils import (
 
 logger = logging.getLogger(__name__)
 DEFAULT_STATE_FILE = ".runtime/geocaching-auth/nonpremium.enc"
+DEFAULT_PREMIUM_STATE_FILE = ".runtime/geocaching-auth/premium.enc"
 MAX_STATE_BYTES = 16384
 
 
 class CookieStateStore:
     """Authenticate encrypted state and bind it to the manually supplied Cookie."""
 
-    def __init__(self, path, key, initial_cookie):
+    def __init__(self, path, key, initial_cookie, *, profile="nonpremium"):
         from cryptography.fernet import Fernet
 
         self.path = Path(path)
+        self.profile = profile
         try:
             self._cipher = Fernet(key.encode("ascii") if isinstance(key, str) else key)
         except (ValueError, TypeError, UnicodeError):
@@ -55,22 +57,26 @@ class CookieStateStore:
             payload = json.loads(self._cipher.decrypt(self.path.read_bytes()))
             if not isinstance(payload, dict) or payload.get("version") != 1:
                 raise ValueError("invalid state schema")
+            # Existing ordinary-account caches predate the profile field.
+            if payload.get("profile", "nonpremium") != self.profile:
+                raise ValueError("configured profile changed")
             if payload.get("generation") != self._generation:
                 raise ValueError("configured Cookie changed")
             expires = payload.get("expires")
             if type(expires) is not int or expires <= time.time() or not self._valid_cookie(payload.get("value")):
                 raise ValueError("expired or invalid state")
-            logger.info("Restored encrypted nonpremium authentication state")
+            logger.info("Restored encrypted %s authentication state", self.profile)
             return {"value": payload["value"], "expires": expires}
         except (OSError, ValueError, TypeError, InvalidToken):
-            logger.warning("Ignoring unusable nonpremium authentication state; using configured Cookie")
+            logger.warning("Ignoring unusable %s authentication state; using configured Cookie", self.profile)
             self.discard()
             return None
 
     def save(self, value, expires):
         if not self._valid_cookie(value) or type(expires) is not int:
             raise ValueError("Invalid authentication state")
-        payload = {"version": 1, "generation": self._generation, "value": value, "expires": expires}
+        payload = {"version": 1, "profile": self.profile, "generation": self._generation,
+                   "value": value, "expires": expires}
         encrypted = self._cipher.encrypt(json.dumps(payload, separators=(",", ":")).encode())
         temporary = None
         try:
@@ -87,7 +93,7 @@ class CookieStateStore:
         try:
             self.path.unlink(missing_ok=True)
         except OSError:
-            logger.warning("Could not remove unusable nonpremium authentication state")
+            logger.warning("Could not remove unusable %s authentication state", self.profile)
 
 
 def _authentication_rejected(response):
@@ -144,7 +150,7 @@ class GeocachingStateSession(requests.Session):
             self._retried_seed = True
             self._restored = False
             self.auth_state_source = "configured_cookie_retry"
-            logger.warning("Cached nonpremium authentication rejected; retrying configured Cookie once")
+            logger.warning("Cached %s authentication rejected; retrying configured Cookie once", self._store.profile)
             response.close()
             self.cookies.clear()
             self.cookies.set("gspkauth", self._seed, domain=".geocaching.com", path="/", secure=True)
@@ -163,17 +169,21 @@ class GeocachingStateSession(requests.Session):
                 if item.name == "gspkauth" and item.value in renewed and item.expires and item.expires > time.time():
                     try:
                         self._store.save(item.value, item.expires)
-                        logger.info("Saved encrypted renewed nonpremium authentication state")
+                        logger.info("Saved encrypted renewed %s authentication state", self._store.profile)
                     except (OSError, ValueError):
-                        logger.warning("Could not save renewed nonpremium authentication state")
+                        logger.warning("Could not save renewed %s authentication state", self._store.profile)
                     break
         return response
 
 
-def build_state_session(cookie):
-    """Only the explicitly selected nonpremium profile uses encrypted state."""
+def build_state_session(cookie, *, profile="nonpremium"):
+    """Resolve a separate encrypted checkpoint for each configured profile."""
     key = os.getenv("GEOCACHING_COOKIE_STATE_KEY", "").strip()
     if not key:
         return None
-    path = os.getenv("GEOCACHING_COOKIE_STATE_FILE", "").strip() or DEFAULT_STATE_FILE
-    return GeocachingStateSession(cookie, CookieStateStore(path, key, cookie))
+    ordinary = os.getenv("GEOCACHING_COOKIE_STATE_FILE", "").strip() or DEFAULT_STATE_FILE
+    premium = os.getenv("GEOCACHING_PREMIUM_COOKIE_STATE_FILE", "").strip() or DEFAULT_PREMIUM_STATE_FILE
+    if Path(ordinary).resolve() == Path(premium).resolve():
+        raise ValueError("Geocaching ordinary and Premium Cookie state files must be distinct")
+    path = premium if profile == "premium" else ordinary
+    return GeocachingStateSession(cookie, CookieStateStore(path, key, cookie, profile=profile))

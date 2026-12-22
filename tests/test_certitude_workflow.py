@@ -91,6 +91,24 @@ class CertitudeWorkflowTests(unittest.TestCase):
         self.assertNotIn('CERTITUDE_PUBLICATION_PAGE_LIMIT', generator)
         self.assertNotIn('python crawl_certitude.py', generator)
 
+    def test_premium_state_is_shared_by_log_jobs_and_diagnostics(self):
+        archived = Path('.github/workflows/crawl-archived-logs.yml').read_text(encoding='utf-8')
+        for block, command in ((job_block('diagnose-auth'), 'run: python diagnose_auth.py'),
+                               (job_block('crawl-logs'), 'python crawl_logs.py'),
+                               (archived, 'run: python diagnose_auth.py'),
+                               (archived, 'python crawl_archived_logs.py')):
+            with self.subTest(command=command):
+                restore = block.index('Restore encrypted premium cookie state')
+                collect = block.index(command)
+                save = block.index('Save encrypted premium cookie state')
+                self.assertLess(restore, collect)
+                self.assertLess(collect, save)
+                self.assertIn('restore-keys: geocaching-premium-state-v1-', block[restore:collect])
+                self.assertIn("hashFiles('.runtime/geocaching-auth/premium.enc')", block[save:])
+                self.assertIn('path: .runtime/geocaching-auth/premium.enc', block[restore:collect])
+                self.assertIn('path: .runtime/geocaching-auth/premium.enc', block[save:])
+        self.assertNotIn('geocaching-premium-state', job_block('crawl-certitude'))
+
     def test_offline_tests_run_before_collection(self):
         job = TEXT.split('  crawl-certitude:', 1)[1].split('  generate-data:', 1)[0]
         test_step = job.index("run: python -m unittest discover -s tests -p 'test_certitude*.py'")

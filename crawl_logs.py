@@ -63,7 +63,7 @@ def get_session_for_cookie(cookie: str) -> requests.Session:
     """Reuse a cookie jar per account without mixing Premium and Basic state."""
     cookie = minimize_cookie_value(cookie)
     if cookie not in _cookie_sessions:
-        profile = "nonpremium" if cookie == NONPREMIUM_COOKIE else None
+        profile = "premium" if cookie == PREMIUM_COOKIE else None
         _cookie_sessions[cookie] = create_geocaching_session(cookie, profile=profile)
     return _cookie_sessions[cookie]
 
@@ -873,10 +873,11 @@ def crawl_cache_group(
                         f"(连续 {consecutive_public_page_failures}/{MAX_CONSECUTIVE_PUBLIC_PAGE_FAILURES})"
                     )
                     if consecutive_public_page_failures >= MAX_CONSECUTIVE_PUBLIC_PAGE_FAILURES:
+                        secret = "GEOCOOKIE_PREMIUM" if group_name == "premium" else "GEOCOOKIE_NONPREMIUM"
                         raise AuthenticationError(
                             f"Authentication failure detected: {consecutive_public_page_failures} consecutive "
                             f"caches returned public logbook page in {group_name} group. "
-                            "Authentication was not retained; run diagnose_auth.py in the failing environment."
+                            f"Run diagnose_auth.py in the failing environment and replace {secret} if rejected."
                         )
                     failed_caches.append(
                         {

@@ -170,7 +170,7 @@ def _write_json(path, value):
         handle.write("\n")
 
 
-def _remove_older_versions(root, current_version):
+def _remove_older_versions(root, current_version, previous_version):
     versions_root = root / "versions"
     resolved_root = root.resolve()
     resolved_versions_root = versions_root.resolve()
@@ -179,7 +179,7 @@ def _remove_older_versions(root, current_version):
 
     version_pattern = r"\d{8}T\d{6}Z-[a-f0-9]{12}"
     for entry in resolved_versions_root.iterdir():
-        if entry.name == current_version or not re.fullmatch(version_pattern, entry.name):
+        if entry.name in (current_version, previous_version) or not re.fullmatch(version_pattern, entry.name):
             continue
         if entry.is_symlink():
             entry.unlink()
@@ -196,6 +196,10 @@ def publish_dataset(manifest, scopes, facts, *, output_dir="public/data/certitud
         raise ValueError("invalid dataset path segment")
     root = Path(output_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
+    current = root / "manifest.json"
+    if current.is_symlink() or (root / "versions").is_symlink():
+        raise ValueError("Unexpected Certitude symlink")
+    previous = json.loads(current.read_text(encoding="utf-8"))["datasetVersion"] if current.exists() else None
     staging = root / (".staging-" + uuid.uuid4().hex)
     destination = root / "versions" / version
     temporary_manifest = root / (".manifest-" + uuid.uuid4().hex + ".tmp")
@@ -212,7 +216,7 @@ def publish_dataset(manifest, scopes, facts, *, output_dir="public/data/certitud
         os.rename(staging, destination)
         _write_json(temporary_manifest, manifest)
         os.replace(temporary_manifest, root / "manifest.json")
-        _remove_older_versions(root, version)
+        _remove_older_versions(root, version, previous)
     finally:
         # Only the uniquely created, verified staging path can be removed here.
         if staging.exists() and staging.resolve().is_relative_to(root) and staging.name.startswith(".staging-"):

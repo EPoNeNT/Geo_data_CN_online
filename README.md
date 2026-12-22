@@ -228,10 +228,23 @@ python test/fetch_first_find.py --limit 100
 | --- | --- |
 | `public/data/overview.json` | 总览页数据。 |
 | `public/data/player-rankings.json` | 玩家排行榜数据。 |
+| `public/data/cache-rankings.json` | 藏点排行榜数据。 |
 | `public/data/city-rankings.json` | 城市排行榜和城市详情数据。 |
 | `public/data/generated-at.json` | 生成时间戳。 |
 
+普通报表由 `static_publication.py` 的 `REPORTS` 统一管理。停用报表时将对应生成方法设为 `None`，保留文件名，直到所有发布目标都已清理。清单以外的文件不复制、不删除。生成和发布均检查整批报表的 `generatedAt` 是否一致。
+
+`prepare_publication.py` 只用于工作流中的临时前端仓库副本。它会校验 Certitude 清单和 15 个范围文件，保留新版本与目标仓库清单原先指向的版本。任一检查失败时不提交、不推送。
+
+## 系列申请邮件
+
+管理员通知每四小时检查一次。审核结果通知按申请编号触发。两类任务分别使用工作流并发控制和数据库事务锁，同一申请的审核结果不会与其他申请共用工作流排队位置。邮件连接超时为 30 秒。
+
+发送失败时不标记已通知。管理员通知会在下次定时运行时重试。审核结果通知可重新运行失败的任务，或手动运行 `notify.yml` 并填写原申请编号。若邮件服务器已接收邮件但数据库没有保存发送状态，再次运行可能重复发信。
+
 ## GitHub Actions
+
+工作流默认只读代码仓库，检出代码后不保留 Git 凭据。业务凭据只提供给需要它们的步骤。部署使用独立的 SSH 密钥。
 
 工作流文件：`.github/workflows/crawl.yml`
 

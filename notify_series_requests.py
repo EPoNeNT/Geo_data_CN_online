@@ -5,11 +5,6 @@ import argparse
 import os
 import smtplib
 from email.message import EmailMessage
-from pathlib import Path
-
-import psycopg2
-
-ROOT = Path(__file__).resolve().parent
 
 from runtime_utils import connect_postgres
 
@@ -127,16 +122,55 @@ def build_decision_email_body(request: dict) -> str:
     return "\n".join(lines)
 
 
-def send_decision_email(request: dict) -> None:
+def build_decision_message(request: dict) -> EmailMessage:
     decision = "已通过" if request["status"] == "applied" else "未通过"
     message = EmailMessage()
     message.set_content(build_decision_email_body(request))
     message["Subject"] = f"[Geodataing] 系列申请{decision}"
     message["From"] = SENDER
     message["To"] = request["contact_email"]
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+    return message
+
+
+def notify_pending(conn, request_id: int | None) -> None:
+    """Serialize matching runs until the notification mark is committed."""
+    # Use a separate statement so the following read sees the previous
+    # sender's commit after waiting for its transaction lock.
+    key = "admin" if request_id is None else f"decision:{request_id}"
+    with conn.cursor() as cur:
+        cur.execute("SET LOCAL lock_timeout = '90s'")
+        cur.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('series-notify'), hashtext(%s))",
+            (key,),
+        )
+
+    if request_id is not None:
+        request = get_pending_decision_notification(conn, request_id)
+        if request is None:
+            print(f"No decision notification to send for request {request_id}")
+            return
+        message = build_decision_message(request)
+    else:
+        requests = get_unnotified_requests(conn)
+        if not requests:
+            print("No new requests to notify")
+            return
+        message = EmailMessage()
+        message.set_content(build_email_body(requests))
+        message["Subject"] = f"[Geo-data] {len(requests)} 条新的系列修改请求"
+        message["From"] = SENDER
+        message["To"] = RECEIVER
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as smtp:
         smtp.login(SENDER, PASSWORD)
         smtp.send_message(message)
+        # Record acceptance before SMTP shutdown, which may itself time out.
+        if request_id is not None:
+            mark_decision_notified(conn, request_id)
+            print(f"Decision email sent for request {request_id}")
+        else:
+            mark_notified(conn, [row["id"] for row in requests])
+            print(f"Email sent for {len(requests)} requests")
 
 
 def parse_args() -> argparse.Namespace:
@@ -146,52 +180,16 @@ def parse_args() -> argparse.Namespace:
 
 
 def main():
-    import time
     args = parse_args()
-    if args.decision_request_id is not None and args.decision_request_id < 1:
+    request_id = args.decision_request_id
+    if request_id is not None and request_id < 1:
         raise ValueError("decision request id must be positive")
-    last_error = None
-    for attempt in range(3):
-        try:
-            conn = connect_postgres(DATABASE_URL, connect_timeout=10)
-            break
-        except Exception as e:
-            last_error = e
-            print(f"连接失败 (尝试 {attempt+1}/3): {e}")
-            time.sleep(5)
-    else:
-        raise last_error
+    conn = connect_postgres(DATABASE_URL, connect_timeout=10)
     try:
-        if args.decision_request_id is not None:
+        if request_id is not None:
             ensure_decision_notification_schema(conn)
-            request = get_pending_decision_notification(conn, args.decision_request_id)
-            if request is None:
-                print(f"No decision notification to send for request {args.decision_request_id}")
-                return
-            send_decision_email(request)
-            mark_decision_notified(conn, request["id"])
-            print(f"Decision email sent for request {request['id']}")
-            return
-
-        requests = get_unnotified_requests(conn)
-        if not requests:
-            print("No new requests to notify")
-            return
-
-        body = build_email_body(requests)
-
-        msg = EmailMessage()
-        msg.set_content(body)
-        msg["Subject"] = f"[Geo-data] {len(requests)} 条新的系列修改请求"
-        msg["From"] = SENDER
-        msg["To"] = RECEIVER
-
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as s:
-            s.login(SENDER, PASSWORD)
-            s.send_message(msg)
-
-        print(f"Email sent for {len(requests)} requests")
-        mark_notified(conn, [r["id"] for r in requests])
+        conn.set_session(isolation_level="READ COMMITTED", autocommit=False)
+        notify_pending(conn, request_id)
     finally:
         conn.close()
 

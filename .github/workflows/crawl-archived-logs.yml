@@ -21,14 +21,14 @@ on:
         required: false
         type: string
 
+permissions:
+  contents: read
+
 concurrency:
   group: geocache-crawler-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  DATABASE_URL: ${{ secrets.DATABASE_URL }}
-  GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
-  GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
   GEOCACHING_COOKIE_STATE_FILE: .runtime/geocaching-auth/nonpremium.enc
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
+      HAS_COOKIE_STATE: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY != '' }}
 
     steps:
       - name: Check biweekly schedule
@@ -69,6 +69,8 @@ jobs:
       - name: Checkout code
         if: github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true'
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         if: github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true'
@@ -84,7 +86,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Restore encrypted nonpremium cookie state
-        if: (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.GEOCACHING_COOKIE_STATE_KEY != ''
+        if: (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.HAS_COOKIE_STATE == 'true'
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -93,7 +95,7 @@ jobs:
           restore-keys: geocaching-basic-state-v1-
 
       - name: Restore encrypted premium cookie state
-        if: (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.GEOCACHING_COOKIE_STATE_KEY != ''
+        if: (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.HAS_COOKIE_STATE == 'true'
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -104,6 +106,10 @@ jobs:
       - name: Diagnose archived cache authentication
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'diagnose-auth'
         timeout-minutes: 10
+        env:
+          GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
+          GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
+          GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
         run: python diagnose_auth.py --cache GC1036Q --use-cookie-state --compare-legacy --compare-full-cookie
 
       - name: Run archived logs crawler
@@ -116,11 +122,15 @@ jobs:
             python crawl_archived_logs.py
           fi
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
+          GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
+          GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
           LOG_TO_FILE: '1'
           CRAWL_LIMIT: ${{ github.event.inputs.limit }}
 
       - name: Save encrypted nonpremium cookie state
-        if: always() && (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
+        if: always() && (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.HAS_COOKIE_STATE == 'true' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -128,7 +138,7 @@ jobs:
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
       - name: Save encrypted premium cookie state
-        if: always() && (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
+        if: always() && (github.event_name == 'workflow_dispatch' || steps.biweekly.outputs.should_run == 'true') && env.HAS_COOKIE_STATE == 'true' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
         uses: actions/cache/save@v5
         continue-on-error: true
         with:

@@ -28,7 +28,7 @@ from runtime_utils import (
     require_env,
     setup_logging,
 )
-from static_publication import publish_json_reports
+from static_publication import REPORTS, publish_json_reports
 import psycopg2
 from psycopg2.extras import RealDictCursor
 import requests
@@ -3326,18 +3326,14 @@ class DataGenerator:
         self.ensure_output_dir()
 
         files_to_generate = [
-            ("overview.json", self.generate_overview_json),
-            ("player-rankings.json", self.generate_player_rankings_json),
-            ("cache-rankings.json", self.generate_cache_rankings_json),
-            ("city-rankings.json", self.generate_city_rankings_json),
-            ("generated-at.json", self.generate_timestamp_json),
+            (name, getattr(self, method)) for name, method in REPORTS.items() if method
         ]
 
         self._generation_timestamp = self.get_generated_at()
         try:
             for filename, _ in files_to_generate:
                 logger.info(f"Generating {filename}...")
-            publish_json_reports(OUTPUT_DIR, files_to_generate)
+            publish_json_reports(OUTPUT_DIR, files_to_generate, managed=True)
         finally:
             self._generation_timestamp = None
         generated_files = [filename for filename, _ in files_to_generate]

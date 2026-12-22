@@ -47,15 +47,14 @@ on:
         default: true
         type: boolean
 
+permissions:
+  contents: read
+
 concurrency:
   group: geocache-crawler-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  DATABASE_URL: ${{ secrets.DATABASE_URL }}
-  REG_COOKIE: ${{ secrets.REG_COOKIE }}
-  GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
-  GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
   GEOCACHING_COOKIE_STATE_FILE: .runtime/geocaching-auth/nonpremium.enc
 
 jobs:
@@ -64,13 +63,15 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'certitude-audit'
     timeout-minutes: 360
     env:
-      GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
+      HAS_COOKIE_STATE: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY != '' }}
       CERTITUDE_AUDIT_LIMIT: ${{ github.event.inputs.audit_limit || '0' }}
       CERTITUDE_AUDIT_RESTART: ${{ github.event.inputs.audit_restart || 'false' }}
       CERTITUDE_AUDIT_APPLY: ${{ github.event.inputs.audit_apply_exclusions || 'false' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -85,7 +86,7 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_certitude*.py'
 
       - name: Restore encrypted nonpremium cookie state
-        if: env.GEOCACHING_COOKIE_STATE_KEY != ''
+        if: env.HAS_COOKIE_STATE == 'true'
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -100,10 +101,14 @@ jobs:
           if [ "$CERTITUDE_AUDIT_APPLY" = "true" ]; then args+=(--apply-exclusions); fi
           python audit_certitude_usage.py "${args[@]}"
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
+          GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
+          GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
           LOG_TO_FILE: '1'
 
       - name: Save encrypted nonpremium cookie state
-        if: always() && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
+        if: always() && env.HAS_COOKIE_STATE == 'true' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -130,10 +135,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'diagnose-auth'
     timeout-minutes: 10
     env:
-      GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
+      HAS_COOKIE_STATE: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY != '' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -142,7 +149,7 @@ jobs:
           cache: 'pip'
 
       - name: Restore encrypted nonpremium cookie state
-        if: env.GEOCACHING_COOKIE_STATE_KEY != ''
+        if: env.HAS_COOKIE_STATE == 'true'
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -151,7 +158,7 @@ jobs:
           restore-keys: geocaching-basic-state-v1-
 
       - name: Restore encrypted premium cookie state
-        if: env.GEOCACHING_COOKIE_STATE_KEY != ''
+        if: env.HAS_COOKIE_STATE == 'true'
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -163,10 +170,14 @@ jobs:
         run: pip install 'requests>=2.31.0' 'cryptography>=44.0.0'
 
       - name: Compare cookie jar and legacy header authentication
+        env:
+          GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
+          GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
+          GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
         run: python diagnose_auth.py --use-cookie-state --compare-legacy --compare-full-cookie
 
       - name: Save encrypted nonpremium cookie state
-        if: always() && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
+        if: always() && env.HAS_COOKIE_STATE == 'true' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -174,7 +185,7 @@ jobs:
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
       - name: Save encrypted premium cookie state
-        if: always() && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
+        if: always() && env.HAS_COOKIE_STATE == 'true' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -185,11 +196,13 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event.inputs.mode == 'caches' || github.event.inputs.mode == 'both' || github.event_name == 'schedule'
     env:
-      GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
+      HAS_COOKIE_STATE: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY != '' }}
     
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -203,7 +216,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Restore encrypted nonpremium cookie state
-        if: env.GEOCACHING_COOKIE_STATE_KEY != ''
+        if: env.HAS_COOKIE_STATE == 'true'
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -215,16 +228,21 @@ jobs:
         run: python crawl_caches.py
         timeout-minutes: 360
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
+          GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
+          GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
           LOG_TO_FILE: '1'
 
       - name: Assign cache cities
         run: python assign_cities.py
         timeout-minutes: 60
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           LOG_TO_FILE: '1'
 
       - name: Save encrypted nonpremium cookie state
-        if: always() && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
+        if: always() && env.HAS_COOKIE_STATE == 'true' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -243,11 +261,13 @@ jobs:
     needs: crawl-caches
     if: always() && (github.event.inputs.mode == 'logs' || github.event.inputs.mode == 'logs-full' || github.event.inputs.mode == 'logs-missing-id' || github.event.inputs.mode == 'logs-radius' || github.event.inputs.mode == 'both' || github.event_name == 'schedule')
     env:
-      GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
+      HAS_COOKIE_STATE: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY != '' }}
     
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -261,7 +281,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Restore encrypted nonpremium cookie state
-        if: env.GEOCACHING_COOKIE_STATE_KEY != ''
+        if: env.HAS_COOKIE_STATE == 'true'
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -270,7 +290,7 @@ jobs:
           restore-keys: geocaching-basic-state-v1-
 
       - name: Restore encrypted premium cookie state
-        if: env.GEOCACHING_COOKIE_STATE_KEY != ''
+        if: env.HAS_COOKIE_STATE == 'true'
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
@@ -293,12 +313,16 @@ jobs:
           fi
         timeout-minutes: 360
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
+          GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
+          GEOCACHING_COOKIE_STATE_KEY: ${{ secrets.GEOCACHING_COOKIE_STATE_KEY }}
           LOG_TO_FILE: '1'
           RUN_MODE: ${{ github.event.inputs.mode }}
           SCHEDULE: ${{ github.event.schedule }}
 
       - name: Save encrypted nonpremium cookie state
-        if: always() && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
+        if: always() && env.HAS_COOKIE_STATE == 'true' && hashFiles('.runtime/geocaching-auth/nonpremium.enc') != ''
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -306,7 +330,7 @@ jobs:
           key: geocaching-basic-state-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
       - name: Save encrypted premium cookie state
-        if: always() && env.GEOCACHING_COOKIE_STATE_KEY != '' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
+        if: always() && env.HAS_COOKIE_STATE == 'true' && hashFiles('.runtime/geocaching-auth/premium.enc') != ''
         uses: actions/cache/save@v5
         continue-on-error: true
         with:
@@ -331,6 +355,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -350,6 +376,7 @@ jobs:
         run: python crawl_certitude.py --publication-page-limit "$CERTITUDE_PUBLICATION_PAGE_LIMIT"
         timeout-minutes: 300
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           LOG_TO_FILE: '1'
 
       - name: Upload logs on failure
@@ -367,6 +394,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -388,12 +417,19 @@ jobs:
         run: python crawl_user_regdates.py
         timeout-minutes: 360
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
+          GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
+          REG_COOKIE: ${{ secrets.REG_COOKIE }}
           LOG_TO_FILE: '1'
 
       - name: Generate static data files
         run: python generate_data.py
         timeout-minutes: 30
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEOCOOKIE_NONPREMIUM: ${{ secrets.GEOCOOKIE_NONPREMIUM }}
+          GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
           LOG_TO_FILE: '1'
 
       - name: Generate Certitude static data
@@ -401,6 +437,7 @@ jobs:
         run: python generate_certitude.py
         timeout-minutes: 30
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           LOG_TO_FILE: '1'
 
       - name: Setup SSH deploy key
@@ -427,25 +464,15 @@ jobs:
         run: |
           export GIT_SSH_COMMAND="ssh -F $HOME/.ssh/geodataing_config"
           git clone git@github.com:EPoNeNT/Geodataing.git /tmp/Geodataing
-          mkdir -p /tmp/Geodataing/public/data
-          if [ ! -f public/data/certitude/manifest.json ]; then
-            echo "Current Certitude manifest is missing; refusing to replace published data"
-            exit 1
-          fi
-          if ls public/data/*.json >/dev/null 2>&1; then
-            cp public/data/*.json /tmp/Geodataing/public/data/
-          fi
           if [ "$(git -C /tmp/Geodataing remote get-url origin)" != "git@github.com:EPoNeNT/Geodataing.git" ]; then
             echo "Unexpected Geodataing repository checkout; refusing to replace Certitude data"
             exit 1
           fi
-          rm -rf /tmp/Geodataing/public/data/certitude
-          mkdir -p /tmp/Geodataing/public/data/certitude
-          cp -R public/data/certitude/. /tmp/Geodataing/public/data/certitude/
+          python prepare_publication.py /tmp/Geodataing
           cd /tmp/Geodataing
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
+          git add -A -- public/data
           if ! git diff --cached --quiet; then
             git commit -m "auto-update: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
             git push origin master

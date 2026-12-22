@@ -13,11 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
       - name: Install test dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt PyYAML
       - name: Run offline tests without credentials
         run: python -B -m unittest discover -s tests -p 'test_*.py'

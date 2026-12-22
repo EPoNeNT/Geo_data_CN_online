@@ -1,6 +1,7 @@
 """Compare actual JavaScript ranking queries with the Python generator offline."""
 import ast
 from collections import defaultdict
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -105,7 +106,7 @@ process.stdout.write(JSON.stringify(queries));
 '''
         queries = json.loads(subprocess.run(["node", "-e", script, str(SERVICE)], check=True, capture_output=True, text=True).stdout)
         generator = generator_queries()
-        with fixture() as db:
+        with closing(fixture()) as db:
             for query in queries:
                 kind, period = query["type"], query["range"]
                 if kind.startswith("newbie_"):

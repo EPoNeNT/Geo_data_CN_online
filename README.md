@@ -45,6 +45,8 @@
 ├── .github/workflows/crawl.yml     # GitHub Actions 工作流
 ├── crawling/                       # 藏点和日志的请求、解析、写入及爬取流程
 ├── generation/                     # 报表查询、排名计算、头像和城市统计
+├── cohort/                         # 用户分析查询、统计规则和行为分析
+├── cohort_dashboard.py             # 生成本地用户分析报表
 ├── public/data/                    # 生成的静态 JSON，已被 git 忽略
 ├── sql/                            # Neon/Postgres 初始化 SQL
 ├── test/                           # 本地测试脚本、实验脚本和测试数据，已被 git 忽略
@@ -262,6 +264,18 @@ python test/backfill_guids.py --cache GC1001Y
 ```bash
 python test/fetch_first_find.py --limit 100
 ```
+
+## 本地用户分析
+
+配置 `DATABASE_URL` 后运行 `python cohort_dashboard.py`，打开 `analysis/cohort-dashboard/cohort-dashboard.html` 查看报表。同目录的 `cohort-dashboard-data.json` 包含汇总数据。可使用以下参数指定统计日期和输出目录。
+
+```powershell
+python cohort_dashboard.py --cohort-start 2017-01-01 --as-of 2026-12-23 --output-dir analysis/cohort-dashboard
+```
+
+默认统计从 2017 年 1 月 1 日起注册的用户，截止日期默认为运行当天。用户明细和质量统计在同一只读事务中读取，使用同一份数据库快照。注册留存按注册日期计算，城市分析另有以首次参与日期为起点的留存指标。观察期未满的用户不计入相应分母。
+
+连接暂时失败时会按项目配置重试。查询或分析失败时，已有报表保持原样，排除故障后重新运行即可。两个输出文件依次写入，写入途中发生错误时应重新生成两份文件。
 
 ## 静态数据输出
 

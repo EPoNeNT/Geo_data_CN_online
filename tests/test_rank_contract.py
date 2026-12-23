@@ -1,5 +1,4 @@
 """Compare actual JavaScript ranking queries with the Python generator offline."""
-import ast
 from collections import defaultdict
 from contextlib import closing
 import json
@@ -9,30 +8,17 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from generation.ranking_queries import RankingQueryMixin
+
 FRONTEND = ROOT.parent / "Geodataing"
 SERVICE = Path(os.environ.get("RANK_SERVICE_PATH", str(FRONTEND / "server/player-all-ranks.js")))
 AS_OF = "2026-11-03"
 COUNTRIES = {"China": "china", "Hong Kong": "hongkong", "Taiwan": "taiwan", "Macao": "macao"}
-
-
-def generator_queries():
-    tree = ast.parse((ROOT / "generate_data.py").read_text(encoding="utf-8"))
-    constants = {
-        "EXCLUDED_CACHE_TYPES", "EVENT_CACHE_TYPES", "CACHE_NOT_DELETED_WHERE", "CACHE_NOT_DELETED_JOIN",
-        "EXCLUDE_CACHE_WHERE", "EXCLUDE_CACHE_JOIN", "ACTIVE_CACHE_WHERE", "ACTIVE_CACHE_JOIN",
-        "EVENT_CACHE_WHERE", "EVENT_CACHE_JOIN", "OWNER_USERNAME_FILTER", "RANKING_LOG_TYPE_CONDITION",
-        "NEWBIE_REGISTRATION_FILTER", "PREVIOUS_NEWBIE_REGISTRATION_FILTER",
-    }
-    nodes = [node for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in constants for target in node.targets)]
-    original = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "DataGenerator")
-    methods = {"_player_grouped_sql", "_newbie_grouped_sql", "_event_grouped_sql", "generate_ranking_cache_condition", "generate_ranking_stats_date_condition"}
-    cls = ast.ClassDef(name="QueryGenerator", bases=[], keywords=[], body=[node for node in original.body if isinstance(node, ast.FunctionDef) and node.name in methods], decorator_list=[])
-    namespace = {}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes + [cls], type_ignores=[])), "generator_contract", "exec"), namespace)
-    return namespace["QueryGenerator"]()
 
 
 def sqlite_sql(sql):
@@ -105,7 +91,7 @@ for (const type of ['finds','ftf','hides','logs','favorites','events_hosted','ev
 process.stdout.write(JSON.stringify(queries));
 '''
         queries = json.loads(subprocess.run(["node", "-e", script, str(SERVICE)], check=True, capture_output=True, text=True).stdout)
-        generator = generator_queries()
+        generator = RankingQueryMixin()
         with closing(fixture()) as db:
             for query in queries:
                 kind, period = query["type"], query["range"]

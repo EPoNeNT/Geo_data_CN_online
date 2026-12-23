@@ -42,6 +42,7 @@
 ```text
 .
 ├── .github/workflows/crawl.yml     # GitHub Actions 工作流
+├── generation/                     # 报表查询、排名计算、头像和城市统计
 ├── public/data/                    # 生成的静态 JSON，已被 git 忽略
 ├── sql/                            # Neon/Postgres 初始化 SQL
 ├── test/                           # 本地测试脚本、实验脚本和测试数据，已被 git 忽略
@@ -221,6 +222,19 @@ python test/fetch_first_find.py --limit 100
 ```
 
 ## 静态数据输出
+
+沿用 `python generate_data.py` 和 `from generate_data import DataGenerator`。入口负责共享数据库连接、查询缓存、批次时间和文件发布，具体实现位于 `generation/`。
+
+| 模块 | 负责内容 |
+| --- | --- |
+| `constants.py`、`database.py` | 地区、筛选条件、排名上限和数据库操作 |
+| `overview.py`、`heatmap.py` | 总览、年度趋势、难度矩阵和热力图 |
+| `ranking_queries.py`、`player_queries.py` | 报表使用的分组查询和诊断工具使用的单项查询 |
+| `ranking_utils.py` | 并列排名、数量限制、趋势、增长率及分地区计算 |
+| `player_rankings.py`、`cache_rankings.py`、`city_rankings.py` | 各榜单的筛选、展示字段和汇总数据 |
+| `avatars.py` | 头像读取、缺失补抓、缓存写入和榜单头像填充 |
+
+玩家、新人、活动和藏点榜默认展示前 50 条，末位同分最多扩展到 100 条。城市榜对应为 30 条和 60 条。排名按 1、2、2、4 的规则跳号。计算趋势时使用完整的上期排名。上期数量为零时，普通玩家榜的增长率为 `0`，新人、活动和藏点榜为 `null`。
 
 `generate_data.py` 会输出：
 

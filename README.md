@@ -22,6 +22,7 @@
 | `crawl_caches.py` | 按网格抓取藏点列表，核对状态和坐标，写入 `caches`。 |
 | `assign_cities.py` | 根据 `map_cities` 边界更新 `caches.city`。 |
 | `crawl_logs.py` | 抓取 cache 日志，写入 `logs`，并更新 `logs_crawled_at` 等增量字段。 |
+| `crawl_archived_logs.py` | 采集归档藏点日志，按藏点保存完成断点和失败记录。 |
 | `crawl_user_regdates.py` | 从 GUID 聚合出待抓取用户，爬取注册时间与首个找到的 cache 所在国家，写入 `"user"`。 |
 | `generate_data.py` | 从数据库生成 `public/data/*.json` 静态数据。 |
 | `seed_map_cities_once.py` | 一次性导入 `china_cities.json` 到 `map_cities`。 |
@@ -42,7 +43,7 @@
 ```text
 .
 ├── .github/workflows/crawl.yml     # GitHub Actions 工作流
-├── crawling/                       # 藏点请求、解析、数据库写入和爬取流程
+├── crawling/                       # 藏点和日志的请求、解析、写入及爬取流程
 ├── generation/                     # 报表查询、排名计算、头像和城市统计
 ├── public/data/                    # 生成的静态 JSON，已被 git 忽略
 ├── sql/                            # Neon/Postgres 初始化 SQL
@@ -50,6 +51,7 @@
 ├── assign_cities.py
 ├── crawl_caches.py
 ├── crawl_logs.py
+├── crawl_archived_logs.py
 ├── crawl_user_regdates.py
 ├── generate_data.py
 ├── seed_map_cities_once.py
@@ -193,6 +195,23 @@ python generate_certitude.py
 | `crawling/cache_crawler.py` | 网格分页、空页重试、藏主变更处理和坐标回填 |
 
 每个网格每页最多 1,000 条，最多 10 页。首次请求或重试返回的网格总数超过 10,000 条时，立即停止本次爬取，不写入当前页。每页变更单独提交，数据库断线时重放该页的数据库操作，无需重新请求地图。网格扫描失败会终止本次运行，保留此前已提交的页面。所有网格完成后才核对未出现的藏点，候选超过 100 个时跳过归档检查。详情页无法判断状态时保留原记录。
+
+## 日志爬虫
+
+`crawl_logs.py` 和 `crawl_archived_logs.py` 保留原有命令行参数。两者共用请求、解析、日志匹配和数据库写入逻辑。
+
+| 模块 | 职责 |
+| --- | --- |
+| `crawling/log_api.py` | 获取日志访问令牌、识别游客页及登录失效、请求分页并报告是否完整 |
+| `crawling/log_parser.py` | 日期和 LogID 标准化、FTF 标记、日志字段提取 |
+| `crawling/log_matching.py` | 同一 LogID 去重、历史记录匹配、确定需要新增、更新或移除的事件 |
+| `crawling/log_repository.py` | 表结构检查、筛选藏点、写入日志及采集日期 |
+| `crawling/log_crawler.py` | 普通日志的分组、范围筛选、重试与批量提交 |
+| `crawling/archived_log_crawler.py`、`archived_log_summary.py` | 归档任务重试、断点保存、失败记录和变更汇总 |
+
+同一藏点和账号的 Found it、Attended 分别保留访问日期最新的一条，同日取较大的 LogID。其他日志按 LogID 区分，同一天的多条留言可以同时保留。日志正文仅用于判断 FTF，不写入数据库。
+
+两种爬虫都只提交完整采集的日志簿。成功读取的空日志簿可以更新采集日期。归档任务遇到分页不完整时会从第一页重新采集，耗尽该藏点的尝试次数后写入失败记录，保留旧日志、采集日期和已有断点。其他成功的藏点仍可提交。默认续跑会重采失败项，提交成功后才清除其断点文件中的失败标记。失败历史文件按行追加保存。
 
 ## 本地运行
 

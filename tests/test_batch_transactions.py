@@ -50,7 +50,7 @@ class BatchTests(unittest.TestCase):
         stored = dict(id=42, log_id=1, gc_code="GC1", user_guid="guid", user_name="Alice",
                       visited="2026-01-01", log_type="Found it")
         self.db.get_existing_logs_for_caches = Mock(side_effect=[[], [stored]])
-        with patch.object(logs, "execute_batch") as write:
+        with patch("crawling.log_repository.execute_batch") as write:
             self.assertEqual(self.crawl([event])["logs_count"], 0)
         write.assert_called_once()
         self.assertEqual(self.db.get_existing_logs_for_caches.call_count, 2)
@@ -66,7 +66,7 @@ class BatchTests(unittest.TestCase):
     def test_archive_checkpoints_only_after_successful_retry(self):
         state = {"completed": {}, "stats": {}}
         self.db.conn.commit.side_effect = psycopg2.OperationalError()
-        with patch.object(archived, "save_state") as save:
+        with patch("crawling.archived_log_crawler.save_state") as save:
             save.side_effect = lambda *_: self.db.conn.commit.assert_called_once()
             archived.flush_batch(self.db, state, Path("unused"), [], ["GC1"], {"GC1": {}}, "2026-01-01")
         save.assert_called_once()
@@ -88,7 +88,7 @@ class BatchTests(unittest.TestCase):
         self.db.reconnect.side_effect = None
         self.db.conn.commit.side_effect = psycopg2.InterfaceError()
         state = {"completed": {}, "stats": {}}
-        with patch.object(archived, "save_state") as save, self.assertRaises(psycopg2.InterfaceError):
+        with patch("crawling.archived_log_crawler.save_state") as save, self.assertRaises(psycopg2.InterfaceError):
             archived.flush_batch(self.db, state, Path("unused"), [], ["GC1"], {"GC1": {}}, "2026-01-01")
         save.assert_not_called()
         self.assertEqual(state["completed"], {})

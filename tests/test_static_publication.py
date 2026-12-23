@@ -12,11 +12,7 @@ from static_publication import publish_json_reports
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("production_generate_data", ROOT / "generate_data.py")
 generator_module = importlib.util.module_from_spec(spec)
-with mock.patch.dict(os.environ, {
-    "DATABASE_URL": "postgresql://unused:unused@localhost/unused",
-    "LOG_TO_FILE": "0",
-}):
-    spec.loader.exec_module(generator_module)
+spec.loader.exec_module(generator_module)
 
 
 class StaticPublicationTests(unittest.TestCase):
@@ -125,7 +121,9 @@ class StaticPublicationTests(unittest.TestCase):
             def close(self):
                 pass
 
-        with mock.patch.object(generator_module, "DataGenerator", FailedGenerator):
+        with mock.patch.object(generator_module, "DataGenerator", FailedGenerator), \
+                mock.patch.dict(os.environ, DATABASE_URL="offline"), \
+                mock.patch.object(generator_module, "setup_logging"):
             with self.assertRaisesRegex(RuntimeError, "player-rankings.json"):
                 generator_module.main()
 

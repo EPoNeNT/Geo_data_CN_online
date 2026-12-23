@@ -17,6 +17,7 @@ import argparse
 import html
 import json
 import math
+import logging
 import os
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
@@ -24,19 +25,12 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Iterable
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:
-    pass
-
 from psycopg2.extras import RealDictCursor
 
-from runtime_utils import connect_postgres, require_env, setup_logging
+from runtime_utils import connect_postgres, load_project_env, require_env, setup_logging
 
 
-LOGGER = setup_logging("cohort_dashboard.log")
+LOGGER = logging.getLogger(__name__)
 GREATER_CHINA_COUNTRIES = ("China", "Hong Kong", "Macao", "Taiwan")
 PLAYER_ENGAGEMENT_LOG_TYPES = ("Found it", "Didn't find it", "Attended")
 DEFAULT_OUTPUT_DIR = Path("analysis") / "cohort-dashboard"
@@ -4321,6 +4315,8 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    load_project_env()
+    setup_logging("cohort_dashboard.log")
     args = parse_args()
     database_url = require_env("DATABASE_URL")
     rows, quality = fetch_rows(database_url, args.as_of, args.cohort_start)

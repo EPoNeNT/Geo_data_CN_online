@@ -3,13 +3,13 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-with patch.dict(os.environ, DATABASE_URL="offline", NOTIFY_PASSWORD="offline",
-                NOTIFY_RECEIVER="admin@example.invalid", NOTIFY_SENDER="sender@example.invalid"):
-    import notify_series_requests as mail
+import notify_series_requests as mail
 
 
 class NotificationTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, DATABASE_URL="offline", NOTIFY_PASSWORD="offline",
+                                    NOTIFY_RECEIVER="admin@example.invalid", NOTIFY_SENDER="sender@example.invalid"))
         self.conn = MagicMock()
         self.cur = self.conn.cursor.return_value.__enter__.return_value
         self.smtp = self.enterContext(patch.object(mail.smtplib, "SMTP_SSL"))

@@ -7,8 +7,6 @@ FTF detection, coordinate updates, and smart log upserts.
 
 import argparse
 import json
-import os
-import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -17,51 +15,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg2
 
-from runtime_utils import run_db_batch
-
-
-ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-DEFAULT_STATE_FILE = Path(__file__).with_name("crawl_archived_logs_state.json")
-DEFAULT_FAILED_FILE = Path(__file__).with_name("crawl_archived_logs_failed.jsonl")
-
-
-def load_local_env() -> None:
-    """Load repo .env before importing modules that require env vars."""
-    env_path = ROOT / ".env"
-    if not env_path.exists():
-        return
-
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip()
-        if (
-            len(value) >= 2
-            and value[0] == value[-1]
-            and value[0] in {"'", '"'}
-        ):
-            value = value[1:-1]
-
-        os.environ.setdefault(key, value)
-
-    legacy_cookie = os.environ.get("GEOCACHING_COOKIE")
-    if legacy_cookie and not os.environ.get("GEOCOOKIE_NONPREMIUM"):
-        os.environ["GEOCOOKIE_NONPREMIUM"] = legacy_cookie
-    if legacy_cookie and not os.environ.get("GEOCOOKIE_PREMIUM"):
-        os.environ["GEOCOOKIE_PREMIUM"] = legacy_cookie
-
-
-load_local_env()
-
-from crawl_logs import (  # noqa: E402
-    DATABASE_URL,
+from runtime_utils import load_project_env, run_db_batch
+from crawl_logs import (
+    configure_crawler,
     FOUND_LOG_TYPE,
     PROFILES,
     AuthenticationError,
@@ -77,6 +33,10 @@ from crawl_logs import (  # noqa: E402
     normalize_log_date_for_compare,
     select_storage_events,
 )
+
+
+DEFAULT_STATE_FILE = Path(__file__).with_name("crawl_archived_logs_state.json")
+DEFAULT_FAILED_FILE = Path(__file__).with_name("crawl_archived_logs_failed.jsonl")
 
 
 CacheRow = Tuple[str, Optional[float], Optional[float], bool]
@@ -652,12 +612,14 @@ def crawl_group_resumable(
 
 
 def main() -> None:
+    local_env = load_project_env(literal=True)
     args = parse_args()
+    database_url = configure_crawler(legacy_premium=local_env)
     state = load_state(args.state_file, reset_state=args.reset_state)
     resume = not args.no_resume
     completed_codes = set(state.get("completed", {}).keys())
 
-    db = DatabaseManager(DATABASE_URL)
+    db = DatabaseManager(database_url)
     db.connect()
 
     try:

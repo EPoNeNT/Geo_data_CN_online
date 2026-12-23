@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate Geo Data static reports. Run with python generate_data.py."""
+import logging
 import os
 import sys
 from datetime import datetime, timezone
@@ -68,8 +69,8 @@ from generation.constants import (
     sql_literal,
 )
 
-logger = setup_logging("generate_data.log")
-DATABASE_URL = require_env("DATABASE_URL")
+logger = logging.getLogger(__name__)
+DATABASE_URL = os.getenv("DATABASE_URL")
 OUTPUT_DIR = "public/data"
 
 
@@ -88,9 +89,7 @@ class DataGenerator(
     """One database connection and one set of query caches per generation run."""
 
     def __init__(self, database_url: str):
-        self.database_url = database_url
-        self.conn = None
-        self.cursor = None
+        super().__init__(database_url)
         self._grouped_cache = {}
         self._heatmap_cache = None
         self._generation_timestamp = None
@@ -137,12 +136,13 @@ class DataGenerator(
 
 def main():
     """Main entry point."""
+    setup_logging("generate_data.log")
     logger.info("=" * 70)
     logger.info("Starting data generation process")
     logger.info(f"Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     logger.info("=" * 70)
 
-    generator = DataGenerator(DATABASE_URL)
+    generator = DataGenerator(require_env("DATABASE_URL"))
 
     try:
         generator.connect()

@@ -4,30 +4,13 @@ from typing import Dict, List
 
 from psycopg2.extras import RealDictCursor
 
-from runtime_utils import connect_postgres
+from runtime_utils import PostgresManager
 
 logger = logging.getLogger(__name__)
 
 
-class DatabaseMixin:
-    def connect(self):
-        """Connect to database."""
-        self.conn = connect_postgres(
-            self.database_url,
-            logger=logger,
-            connect_timeout=10,
-            cursor_factory=RealDictCursor,
-        )
-        self.cursor = self.conn.cursor()
-        logger.info("Database connection established")
-
-    def close(self):
-        """Close database connection."""
-        if self.cursor:
-            self.cursor.close()
-        if self.conn:
-            self.conn.close()
-        logger.info("Database connection closed")
+class DatabaseMixin(PostgresManager):
+    connection_options = {"cursor_factory": RealDictCursor}
 
     def execute_query(self, query: str, params: tuple = None) -> List[Dict]:
         """Execute a query and return results as list of dicts."""
@@ -51,26 +34,13 @@ class DatabaseMixin:
 
     def ensure_live_connection(self):
         """Reconnect before avatar cache writes if the database connection went idle."""
+        if self.conn is None or self.conn.closed:
+            self.reconnect()
+            return
         try:
-            if not self.conn or self.conn.closed:
-                self.connect()
-                return
-
             self.conn.rollback()
             self.cursor.execute("SELECT 1")
             self.cursor.fetchone()
-        except Exception as e:
-            logger.warning(f"Database connection stale before avatar cache write, reconnecting: {e}")
-            try:
-                if self.cursor:
-                    self.cursor.close()
-            except Exception:
-                pass
-            try:
-                if self.conn:
-                    self.conn.close()
-            except Exception:
-                pass
-            self.conn = None
-            self.cursor = None
-            self.connect()
+        except Exception as error:
+            logger.warning("Reconnecting before avatar cache write (%s)", type(error).__name__)
+            self.reconnect()

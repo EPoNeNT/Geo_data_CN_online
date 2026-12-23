@@ -3,8 +3,8 @@
 Geocache 爬虫 - 适配 Neon 数据库
 基于 get_caches.py 的逻辑重写
 """
+import logging
 import os
-import sys
 import json
 import time
 import random
@@ -14,12 +14,12 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Dict, Set, Optional
 
 import requests
-import psycopg2
 from psycopg2.extras import execute_batch
 
 from runtime_utils import (
     AuthenticationError,
-    connect_postgres,
+    PostgresManager,
+    retry_db_operation,
     run_db_batch,
     is_login_url,
     looks_like_login_page,
@@ -32,17 +32,21 @@ from runtime_utils import (
 )
 
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(line_buffering=True)
-
-logger = setup_logging("crawl_caches.log")
+logger = logging.getLogger(__name__)
 
 # 配置
-DATABASE_URL = require_env("DATABASE_URL")
-COOKIE = require_cookie("GEOCOOKIE_NONPREMIUM", "GEOCACHING_COOKIE")
+DATABASE_URL = os.getenv("DATABASE_URL")
+COOKIE = optional_cookie("GEOCOOKIE_NONPREMIUM", "GEOCACHING_COOKIE")
 PREMIUM_COOKIE = optional_cookie("GEOCOOKIE_PREMIUM")
-_RAW_NONPREMIUM_COOKIE = (os.environ.get("GEOCOOKIE_NONPREMIUM") or os.environ.get("GEOCACHING_COOKIE") or "").strip().strip('"').strip("'")
-_RAW_PREMIUM_COOKIE = (os.environ.get("GEOCOOKIE_PREMIUM") or "").strip().strip('"').strip("'")
+
+
+def raw_cookies():
+    ordinary = os.getenv("GEOCOOKIE_NONPREMIUM") or os.getenv("GEOCACHING_COOKIE") or ""
+    premium = os.getenv("GEOCOOKIE_PREMIUM") or ""
+    return tuple(value.strip().strip('"').strip("'") for value in (ordinary, premium))
+
+
+_RAW_NONPREMIUM_COOKIE, _RAW_PREMIUM_COOKIE = raw_cookies()
 VERSION = "20260403.2.3046"
 MAP_VERSION_OVERRIDE = os.environ.get("GEOCACHING_MAP_VERSION")
 MAP_PAGE_URL = (
@@ -83,7 +87,10 @@ def get_session_for_cookie(cookie: str):
     return _SESSIONS[normalized]
 
 
-session = get_session_for_cookie(COOKIE)
+def __getattr__(name):
+    if name == "session":
+        return get_session_for_cookie(COOKIE)
+    raise AttributeError(name)
 
 
 def normalize_map_version(raw_version: Optional[str]) -> Optional[str]:
@@ -169,43 +176,7 @@ def detect_map_version(force_refresh: bool = False) -> str:
     raise RuntimeError("Map page structure changed: buildId not found in map page response")
 
 
-class DatabaseManager:
-    """数据库管理类"""
-    
-    def __init__(self, database_url: str):
-        self.database_url = database_url
-        self.conn = None
-        self.cursor = None
-    
-    def connect(self):
-        """连接数据库，设置 keepalive 参数保持连接"""
-        self.conn = connect_postgres(
-            self.database_url,
-            logger=logger,
-            connect_timeout=10,
-            keepalives=1,
-            keepalives_idle=30,
-            keepalives_interval=10,
-            keepalives_count=5
-        )
-        self.cursor = self.conn.cursor()
-        logger.info("数据库连接成功")
-    
-    def reconnect(self):
-        """重新连接数据库"""
-        logger.info("尝试重新连接数据库...")
-        self.close()
-        self.connect()
-        logger.info("数据库重新连接成功")
-    
-    def close(self):
-        """关闭连接"""
-        if self.cursor:
-            self.cursor.close()
-        if self.conn:
-            self.conn.close()
-        logger.info("数据库连接已关闭")
-    
+class DatabaseManager(PostgresManager):
     def get_existing_caches(self) -> Dict[str, dict]:
         """获取已存在的 cache 数据（分批加载避免超时）"""
         batch_size = 2000
@@ -327,26 +298,15 @@ class DatabaseManager:
             batch_codes = codes[i:i + batch_size]
             placeholders = ','.join(['%s'] * len(batch_codes))
             
-            max_retries = 3
-            for attempt in range(max_retries):
-                try:
-                    self.cursor.execute(f"""
-                        SELECT code, cache_status FROM caches 
-                        WHERE code IN ({placeholders})
-                    """, batch_codes)
-                    
-                    rows = self.cursor.fetchall()
-                    for row in rows:
-                        result[row[0]] = row[1]
-                    break  # 成功则跳出重试循环
-                except psycopg2.OperationalError as e:
-                    if attempt < max_retries - 1:
-                        logger.warning(f"批量查询缓存状态失败，尝试重新连接 ({attempt + 1}/{max_retries})...")
-                        self.reconnect()
-                    else:
-                        logger.error(f"批量查询缓存状态失败: {e}")
-                        raise
-        
+            def read_statuses():
+                self.cursor.execute(f"""
+                    SELECT code, cache_status FROM caches
+                    WHERE code IN ({placeholders})
+                """, batch_codes)
+                return self.cursor.fetchall()
+
+            result.update(retry_db_operation(self, read_statuses))
+
         return result
     
     def save_status_batch(self, updates):
@@ -357,10 +317,6 @@ class DatabaseManager:
                 )
 
         run_db_batch(self, write_batch)
-
-    def commit(self):
-        """提交事务"""
-        self.conn.commit()
 
 
 def safe_fetch(max_lat: float, max_lng: float, min_lat: float, min_lng: float, skip: int = 0) -> Optional[dict]:
@@ -845,9 +801,15 @@ def backfill_missing_coordinates(db: DatabaseManager) -> int:
 
 def run_crawler():
     """运行爬虫"""
+    global COOKIE, PREMIUM_COOKIE, _RAW_NONPREMIUM_COOKIE, _RAW_PREMIUM_COOKIE
+    setup_logging("crawl_caches.log")
+    database_url = require_env("DATABASE_URL")
+    COOKIE = require_cookie("GEOCOOKIE_NONPREMIUM", "GEOCACHING_COOKIE")
+    PREMIUM_COOKIE = optional_cookie("GEOCOOKIE_PREMIUM")
+    _RAW_NONPREMIUM_COOKIE, _RAW_PREMIUM_COOKIE = raw_cookies()
     run_start = time.perf_counter()
     # 连接数据库
-    db = DatabaseManager(DATABASE_URL)
+    db = DatabaseManager(database_url)
     db.connect()
 
     try:

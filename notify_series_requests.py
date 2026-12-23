@@ -2,17 +2,10 @@
 """Send administrator and applicant notifications for series change requests."""
 
 import argparse
-import os
 import smtplib
 from email.message import EmailMessage
 
-from runtime_utils import connect_postgres
-
-
-SENDER = os.environ["NOTIFY_SENDER"]
-PASSWORD = os.environ["NOTIFY_PASSWORD"]
-RECEIVER = os.environ["NOTIFY_RECEIVER"]
-DATABASE_URL = os.environ["DATABASE_URL"]
+from runtime_utils import connect_postgres, require_env
 
 
 def get_unnotified_requests(conn) -> list[dict]:
@@ -127,7 +120,7 @@ def build_decision_message(request: dict) -> EmailMessage:
     message = EmailMessage()
     message.set_content(build_decision_email_body(request))
     message["Subject"] = f"[Geodataing] 系列申请{decision}"
-    message["From"] = SENDER
+    message["From"] = require_env("NOTIFY_SENDER")
     message["To"] = request["contact_email"]
     return message
 
@@ -158,11 +151,11 @@ def notify_pending(conn, request_id: int | None) -> None:
         message = EmailMessage()
         message.set_content(build_email_body(requests))
         message["Subject"] = f"[Geo-data] {len(requests)} 条新的系列修改请求"
-        message["From"] = SENDER
-        message["To"] = RECEIVER
+        message["From"] = require_env("NOTIFY_SENDER")
+        message["To"] = require_env("NOTIFY_RECEIVER")
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as smtp:
-        smtp.login(SENDER, PASSWORD)
+        smtp.login(require_env("NOTIFY_SENDER"), require_env("NOTIFY_PASSWORD"))
         smtp.send_message(message)
         # Record acceptance before SMTP shutdown, which may itself time out.
         if request_id is not None:
@@ -184,7 +177,9 @@ def main():
     request_id = args.decision_request_id
     if request_id is not None and request_id < 1:
         raise ValueError("decision request id must be positive")
-    conn = connect_postgres(DATABASE_URL, connect_timeout=10)
+    for name in ("NOTIFY_SENDER", "NOTIFY_PASSWORD", "NOTIFY_RECEIVER"):
+        require_env(name)
+    conn = connect_postgres(require_env("DATABASE_URL"), connect_timeout=10)
     try:
         if request_id is not None:
             ensure_decision_notification_schema(conn)

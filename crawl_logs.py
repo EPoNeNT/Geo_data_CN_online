@@ -8,7 +8,6 @@ import logging
 import math
 import os
 import re
-import sys
 import time
 from collections import defaultdict
 from datetime import datetime
@@ -22,7 +21,8 @@ from psycopg2.extras import execute_batch
 from runtime_utils import (
     AuthenticationError,
     AccessChallengeError,
-    connect_postgres,
+    PostgresManager,
+    optional_cookie,
     run_db_batch,
     create_geocaching_session,
     is_login_url,
@@ -35,13 +35,10 @@ from runtime_utils import (
 )
 
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(line_buffering=True)
-
-logger = setup_logging("crawl_logs.log")
+logger = logging.getLogger(__name__)
 
 
-DATABASE_URL = require_env("DATABASE_URL")
+DATABASE_URL = os.getenv("DATABASE_URL")
 MAX_RETRIES = 3
 MAX_LOGBOOK_PAGES = int(os.getenv("LOGBOOK_MAX_PAGES", "1000"))
 FOUND_LOG_TYPE = "Found it"
@@ -52,19 +49,24 @@ FTF_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
-NONPREMIUM_COOKIE = require_cookie("GEOCOOKIE_NONPREMIUM", "GEOCACHING_COOKIE")
-PREMIUM_COOKIE = require_cookie("GEOCOOKIE_PREMIUM")
+NONPREMIUM_COOKIE = optional_cookie("GEOCOOKIE_NONPREMIUM", "GEOCACHING_COOKIE")
+PREMIUM_COOKIE = optional_cookie("GEOCOOKIE_PREMIUM")
 
 
-session = create_geocaching_session(NONPREMIUM_COOKIE, profile="nonpremium")
-_cookie_sessions = {NONPREMIUM_COOKIE: session}
+_cookie_sessions = {}
+
+
+def __getattr__(name):
+    if name == "session":
+        return get_session_for_cookie(NONPREMIUM_COOKIE)
+    raise AttributeError(name)
 
 
 def get_session_for_cookie(cookie: str) -> requests.Session:
     """Reuse a cookie jar per account without mixing Premium and Basic state."""
     cookie = minimize_cookie_value(cookie)
     if cookie not in _cookie_sessions:
-        profile = "premium" if cookie == PREMIUM_COOKIE else None
+        profile = "nonpremium" if cookie == NONPREMIUM_COOKIE else "premium" if cookie == PREMIUM_COOKIE else None
         _cookie_sessions[cookie] = create_geocaching_session(cookie, profile=profile)
     return _cookie_sessions[cookie]
 
@@ -79,6 +81,21 @@ PROFILES = {
         "page_sleep": 2.0,
     },
 }
+
+
+def configure_crawler(*, legacy_premium=False):
+    """Validate at startup. Only the archive command accepts a legacy Premium fallback."""
+    global NONPREMIUM_COOKIE, PREMIUM_COOKIE, MAX_LOGBOOK_PAGES
+    setup_logging("crawl_logs.log")
+    database_url = require_env("DATABASE_URL")
+    ordinary = require_cookie("GEOCOOKIE_NONPREMIUM", "GEOCACHING_COOKIE")
+    premium_names = ("GEOCOOKIE_PREMIUM", "GEOCACHING_COOKIE") if legacy_premium else ("GEOCOOKIE_PREMIUM",)
+    premium = require_cookie(*premium_names)
+    MAX_LOGBOOK_PAGES = int(os.getenv("LOGBOOK_MAX_PAGES", "1000"))
+    NONPREMIUM_COOKIE, PREMIUM_COOKIE = ordinary, premium
+    PROFILES["nonpremium"]["COOKIES"] = ordinary
+    PROFILES["premium"]["COOKIES"] = premium
+    return database_url
 
 
 def format_date(raw_date: str) -> str:
@@ -215,28 +232,9 @@ def is_ftf_log_text(log_content: str) -> bool:
     return bool(FTF_MARKER_RE.search(log_content or ""))
 
 
-class DatabaseManager:
-    """数据库管理类。"""
-
-    def __init__(self, database_url: str):
-        self.database_url = database_url
-        self.conn = None
-        self.cursor = None
-
-    def connect(self):
-        """连接数据库。"""
-        self.conn = connect_postgres(
-            self.database_url,
-            logger=logger,
-            connect_timeout=10,
-            keepalives=1,
-            keepalives_idle=30,
-            keepalives_interval=10,
-            keepalives_count=5,
-        )
-        self.cursor = self.conn.cursor()
+class DatabaseManager(PostgresManager):
+    def _on_connect(self):
         self.ensure_logs_schema()
-        logger.info("数据库连接成功")
 
     def ensure_logs_schema(self):
         """Migrate legacy cache/user rows to event-level LogID storage."""
@@ -280,27 +278,6 @@ class DatabaseManager:
             """
         )
         self.conn.commit()
-
-    def reconnect(self):
-        """重新连接数据库。"""
-        logger.info("尝试重新连接数据库...")
-        self.close()
-        self.connect()
-        logger.info("数据库重新连接成功")
-
-    def close(self):
-        """关闭数据库连接。"""
-        if self.cursor:
-            try:
-                self.cursor.close()
-            except Exception:
-                pass
-        if self.conn:
-            try:
-                self.conn.close()
-            except Exception:
-                pass
-        logger.info("数据库连接已关闭")
 
     def get_all_caches_to_crawl(
         self,
@@ -574,9 +551,6 @@ class DatabaseManager:
                 [self._log_values(log) + (row_id,) for row_id, log in updates],
             )
         return len(to_insert), len(updates)
-
-    def commit(self):
-        self.conn.commit()
 
     def write_log_batch(self, logs, codes, today):
         """Write both parts of a batch on the current connection."""
@@ -987,7 +961,8 @@ def run_logs_crawler(
     if radius_km is not None and radius_km <= 0:
         raise ValueError("radius_km must be greater than zero")
 
-    db = DatabaseManager(DATABASE_URL)
+    database_url = configure_crawler()
+    db = DatabaseManager(database_url)
     db.connect()
 
     try:

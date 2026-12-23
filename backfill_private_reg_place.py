@@ -25,9 +25,8 @@ from typing import Any, Iterable
 from urllib.parse import quote
 
 import requests
-from dotenv import load_dotenv
 
-from runtime_utils import connect_postgres, minimize_cookie_value, require_env
+from runtime_utils import connect_postgres, load_project_env, minimize_cookie_value, require_env
 
 
 ROOT = Path(__file__).resolve().parent
@@ -741,7 +740,7 @@ def main() -> int:
     configure_text_stream(sys.stderr)
     args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    load_dotenv(ROOT / ".env")
+    load_project_env()
 
     browser = ProjectGcBrowser(args.profile_dir, args.headless, args.timeout)
     if args.login_only:

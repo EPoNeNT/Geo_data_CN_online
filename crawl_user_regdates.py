@@ -2,6 +2,7 @@
 """Fetch Geocaching registration dates for log users missing from the user table."""
 
 import argparse
+import logging
 import os
 import re
 import time
@@ -10,18 +11,12 @@ from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import quote
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:
-    pass
-
 import psycopg2
 from psycopg2.extras import RealDictCursor, execute_batch
 import requests
 
 from runtime_utils import (
+    load_project_env,
     connect_postgres,
     looks_like_login_page,
     minimize_cookie_value,
@@ -30,12 +25,9 @@ from runtime_utils import (
 )
 
 
-logger = setup_logging("crawl_user_regdates.log")
+logger = logging.getLogger(__name__)
 
-DATABASE_URL = require_env("DATABASE_URL")
 PROFILE_URL = "https://www.geocaching.com/p/default.aspx"
-DEFAULT_TIMEOUT_SECONDS = int(os.getenv("USER_REGDATE_TIMEOUT_SECONDS", "45"))
-STREAM_MAX_BYTES = int(os.getenv("USER_REGDATE_STREAM_MAX_BYTES", "204800"))  # 200KB
 
 # nearest.aspx 对美国 cache 只显示州名，需映射为 United States
 _US_STATES = frozenset({
@@ -51,15 +43,7 @@ _US_STATES = frozenset({
     "West Virginia", "Wisconsin", "Wyoming",
 })
 
-DEFAULT_MAX_RETRIES = int(os.getenv("USER_REGDATE_MAX_RETRIES", "3"))
-DEFAULT_DELAY_SECONDS = float(os.getenv("USER_REGDATE_DELAY_SECONDS", "1.6"))
-DEFAULT_BATCH_SIZE = int(os.getenv("USER_REGDATE_BATCH_SIZE", "50"))
-DEFAULT_LIMIT = os.getenv("USER_REGDATE_LIMIT", "500")
 MIN_LOG_COUNT_FOR_REGDATE_FETCH = 10
-MAX_LOGIN_REQUIRED_BEFORE_STOP = int(os.getenv("USER_REGDATE_MAX_LOGIN_REQUIRED", "20"))
-AUTH_CHECK_USER = os.getenv("USER_REGDATE_AUTH_CHECK_USER", "asakosachben")
-DEBUG_NOT_FOUND_HTML = os.getenv("USER_REGDATE_DEBUG_NOT_FOUND_HTML", "").lower() in {"1", "true", "yes"}
-DEBUG_HTML_DIR = Path(os.getenv("USER_REGDATE_DEBUG_HTML_DIR", "test/regdate_debug_pages"))
 
 FIND_COUNT_RE = re.compile(
     r'profile-stats.*?(\d[\d,]*)\s*finds?',
@@ -204,7 +188,7 @@ def build_authenticated_session(timeout_seconds: int) -> Optional[requests.Sessi
         session = build_session(cookie)
         try:
             logger.info("Checking %s for registration-date profile access", key)
-            if session_has_profile_access(session, AUTH_CHECK_USER, timeout_seconds):
+            if session_has_profile_access(session, os.getenv("USER_REGDATE_AUTH_CHECK_USER", "asakosachben"), timeout_seconds):
                 logger.info("Using %s for registration-date crawling", key)
                 return session
             logger.warning("%s failed registration-date auth check", key)
@@ -257,11 +241,12 @@ def summarize_profile_response(html: str) -> dict:
 
 def maybe_save_debug_html(user_name: str, html: str) -> None:
     """Optionally save unexpected profile HTML for action artifact debugging."""
-    if not DEBUG_NOT_FOUND_HTML:
+    if not os.getenv("USER_REGDATE_DEBUG_NOT_FOUND_HTML", "").lower() in {"1", "true", "yes"}:
         return
 
-    DEBUG_HTML_DIR.mkdir(parents=True, exist_ok=True)
-    path = DEBUG_HTML_DIR / f"{safe_debug_filename(user_name)}.html"
+    debug_dir = Path(os.getenv("USER_REGDATE_DEBUG_HTML_DIR", "test/regdate_debug_pages"))
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    path = debug_dir / f"{safe_debug_filename(user_name)}.html"
     path.write_text(html or "", encoding="utf-8", errors="replace")
     logger.warning("Saved %s profile debug HTML to %s", user_name, path)
 
@@ -297,18 +282,19 @@ def parse_find_count(html: str) -> int:
 
 
 def _stream_profile_html(session: requests.Session, url: str, timeout_seconds: int) -> Tuple[str, requests.Response]:
-    """Stream the first STREAM_MAX_BYTES of a profile page and close the connection.
+    """Stream the configured prefix of a profile page and close the connection.
 
     The registration date and avatar live in the page header (~10 KB).
     Reading only the first chunk avoids downloading multi-MB About sections.
     """
+    max_bytes = int(os.getenv("USER_REGDATE_STREAM_MAX_BYTES", "204800"))
     response = session.get(url, timeout=timeout_seconds, stream=True)
     accumulated = b""
     try:
         for chunk in response.iter_content(chunk_size=8192):
             if chunk:
                 accumulated += chunk
-                if len(accumulated) >= STREAM_MAX_BYTES:
+                if len(accumulated) >= max_bytes:
                     break
     finally:
         response.close()
@@ -440,7 +426,7 @@ def fetch_first_find_country(
 def connect_db():
     """Connect to Neon."""
     return connect_postgres(
-        DATABASE_URL,
+        require_env("DATABASE_URL"),
         logger=logger,
         connect_timeout=10,
         cursor_factory=RealDictCursor,
@@ -652,19 +638,22 @@ def upsert_results(conn, results: list[dict]) -> None:
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Fetch registration dates for logs users not ready in the user table.")
-    parser.add_argument("--limit", type=lambda v: None if int(v) <= 0 else int(v), default=parse_optional_int(DEFAULT_LIMIT), help="Optional maximum number of users to process. 0 or negative = no limit.")
+    parser.add_argument("--limit", type=lambda v: None if int(v) <= 0 else int(v), default=parse_optional_int(os.getenv("USER_REGDATE_LIMIT", "500")), help="Optional maximum number of users to process. 0 or negative = no limit.")
     parser.add_argument("--missing-only", action="store_true", help="Only fetch users absent from the user table.")
-    parser.add_argument("--max-retries", type=int, default=DEFAULT_MAX_RETRIES, help="Per-user request retry count.")
-    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS, help="Per-request timeout in seconds.")
-    parser.add_argument("--delay", type=float, default=DEFAULT_DELAY_SECONDS, help="Delay between users in seconds.")
-    parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE, help="Database write batch size.")
+    parser.add_argument("--max-retries", type=int, default=int(os.getenv("USER_REGDATE_MAX_RETRIES", "3")), help="Per-user request retry count.")
+    parser.add_argument("--timeout", type=int, default=int(os.getenv("USER_REGDATE_TIMEOUT_SECONDS", "45")), help="Per-request timeout in seconds.")
+    parser.add_argument("--delay", type=float, default=float(os.getenv("USER_REGDATE_DELAY_SECONDS", "1.6")), help="Delay between users in seconds.")
+    parser.add_argument("--batch-size", type=int, default=int(os.getenv("USER_REGDATE_BATCH_SIZE", "50")), help="Database write batch size.")
     parser.add_argument("--min-logs", type=int, default=MIN_LOG_COUNT_FOR_REGDATE_FETCH, help=f"Minimum log count to include (default: {MIN_LOG_COUNT_FOR_REGDATE_FETCH}). 0 = all users.")
     parser.add_argument("--dry-run", action="store_true", help="Only count distinct logs users; do not create table, crawl, or write.")
     return parser.parse_args()
 
 
 def main() -> None:
+    load_project_env()
+    setup_logging("crawl_user_regdates.log")
     args = parse_args()
+    login_limit = int(os.getenv("USER_REGDATE_MAX_LOGIN_REQUIRED", "20"))
     conn = connect_db()
     pending_results = []
     login_required_count = 0
@@ -744,7 +733,7 @@ def main() -> None:
                     }
                 )
 
-                if login_required_count > MAX_LOGIN_REQUIRED_BEFORE_STOP:
+                if login_required_count > login_limit:
                     logger.error(
                         "Stopping user registration crawl after %s login_required responses. "
                         "Authentication may be lost; remaining users will be retried next run.",

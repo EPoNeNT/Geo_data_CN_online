@@ -8,6 +8,7 @@ import sys
 import time
 from collections import OrderedDict
 from http.cookies import SimpleCookie
+from pathlib import Path
 from typing import Iterable
 
 
@@ -52,6 +53,35 @@ def looks_like_public_geocaching_page(text: str) -> bool:
         text or "",
     )
     return bool(match and int(match.group(1)) <= 5 and int(match.group(2)) > int(match.group(1)))
+
+
+def load_env_file(path: str | Path) -> None:
+    """Load an explicit local file without overriding the process environment."""
+    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1]
+            if key.strip():
+                os.environ.setdefault(key.strip(), value)
+
+
+def load_project_env(*, literal=False) -> bool:
+    """Read only the project file for commands that support local configuration."""
+    path = Path(__file__).resolve().with_name(".env")
+    if not path.is_file():
+        return False
+    if literal:
+        load_env_file(path)
+        return True
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        # Keep python-dotenv optional on Actions runners.
+        return False
+    return load_dotenv(path, override=False)
 
 
 def require_env(name: str) -> str:
@@ -166,23 +196,79 @@ def setup_logging(log_filename: str) -> logging.Logger:
     return logging.getLogger(__name__)
 
 
+POSTGRES_KEEPALIVES = dict(keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=5)
+
+
+class PostgresManager:
+    """Own one connection and cursor. Subclasses choose setup and transaction boundaries."""
+
+    connection_options = POSTGRES_KEEPALIVES
+
+    def __init__(self, database_url: str):
+        self.database_url = database_url
+        self.conn = None
+        self.cursor = None
+
+    def connect(self):
+        if self.conn is not None or self.cursor is not None:
+            self.close()
+        self.conn = connect_postgres(
+            self.database_url, logger=logging.getLogger(type(self).__module__),
+            connect_timeout=10, **self.connection_options,
+        )
+        try:
+            self.cursor = self.conn.cursor()
+            self._on_connect()
+        except BaseException:
+            self.close()
+            raise
+
+    def _on_connect(self):
+        """Run any required setup on every fresh connection."""
+
+    def reconnect(self):
+        self.close()
+        self.connect()
+
+    def close(self):
+        cursor, conn = self.cursor, self.conn
+        self.cursor = self.conn = None
+        for resource in (cursor, conn):
+            if resource is not None:
+                try:
+                    resource.close()
+                except Exception as error:
+                    logging.warning("Database cleanup failed (%s)", type(error).__name__)
+
+    def commit(self):
+        self.conn.commit()
+
+
 def run_db_batch(db, write_batch):
     """Replay all idempotent writes after disconnect, including uncertain commits.
 
     The callback must read current database state on each attempt and leave
     committing, checkpointing and other external effects to its caller.
     """
+    def transaction():
+        result = write_batch()
+        db.commit()
+        return result
+
+    return retry_db_operation(db, transaction)
+
+
+def retry_db_operation(db, operation):
+    """Retry only a read or a complete, explicitly replayable transaction."""
     import psycopg2
 
     for attempt in range(1, 4):
         try:
-            result = write_batch()
-            db.commit()
-            return result
+            return operation()
         except (psycopg2.OperationalError, psycopg2.InterfaceError):
             if attempt == 3:
                 raise
-            logging.warning("Database batch interrupted. Reconnecting and replaying (%s/3)", attempt + 1)
+            logging.warning("Database operation interrupted. Reconnecting (%s/3)", attempt + 1)
             db.reconnect()
 
 

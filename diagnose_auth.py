@@ -8,30 +8,18 @@ import platform
 import re
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
 
 from runtime_utils import (
     create_geocaching_session,
+    load_env_file,
     looks_like_login_page,
     looks_like_public_geocaching_page,
     minimize_cookie_value,
     parse_cookie_fields,
 )
-
-
-def load_env_file(path: str) -> None:
-    """Load an explicit local file without overriding the process environment."""
-    for raw in Path(path).read_text(encoding="utf-8-sig").splitlines():
-        line = raw.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-                value = value[1:-1]
-            os.environ.setdefault(key.strip(), value)
 
 
 def cookie_format_metadata(cookie: str) -> dict:

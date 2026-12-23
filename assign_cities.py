@@ -7,21 +7,15 @@
 2. 城市边界数据需提前一次性导入 map_cities（见 seed_map_cities_once.py）。
 """
 
+import logging
 import os
 import psycopg2
 import time
 
-try:
-    from dotenv import load_dotenv
-
-    load_dotenv()
-except ImportError:
-    pass
-
-from runtime_utils import connect_postgres, require_env, setup_logging
+from runtime_utils import POSTGRES_KEEPALIVES, connect_postgres, load_project_env, require_env, setup_logging
 
 
-logger = setup_logging("assign_cities.log")
+logger = logging.getLogger(__name__)
 
 TAIWAN_COUNTY_NAMES_SQL = ", ".join(
     [
@@ -91,15 +85,7 @@ ORDER BY total DESC;
 
 
 def connect_db(database_url: str):
-    return connect_postgres(
-        database_url,
-        logger=logger,
-        connect_timeout=10,
-        keepalives=1,
-        keepalives_idle=30,
-        keepalives_interval=10,
-        keepalives_count=5,
-    )
+    return connect_postgres(database_url, logger=logger, connect_timeout=10, **POSTGRES_KEEPALIVES)
 
 
 def ensure_schema(cursor) -> None:
@@ -180,6 +166,8 @@ def run_once(database_url: str) -> None:
 
 
 def main() -> None:
+    load_project_env()
+    setup_logging("assign_cities.log")
     database_url = require_env("DATABASE_URL")
     max_attempts = int(os.getenv("ASSIGN_CITIES_RETRIES", "3"))
 

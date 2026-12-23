@@ -54,7 +54,7 @@ class CityTests(unittest.TestCase):
             owner_guid, city)""")
         self.db.cursor.execute("""INSERT INTO caches(code, latitude, longitude, country, city)
                                   VALUES ('GC1', 31, 120, 'China', 'old')""")
-        batch = patch.object(crawl_caches, "execute_batch", side_effect=lambda cursor, sql, rows, **kw:
+        batch = patch("crawling.cache_repository.execute_batch", side_effect=lambda cursor, sql, rows, **kw:
                              cursor.executemany(sql.replace("%s", "?"), rows))
         batch.start()
         self.addCleanup(batch.stop)
@@ -75,7 +75,7 @@ class CityTests(unittest.TestCase):
     def test_coordinate_backfill_invalidates_old_city(self):
         self.db.cursor.execute("UPDATE caches SET latitude=NULL")
         detail = {"location": {"latitude": 32, "longitude": 120}}
-        with patch.object(crawl_caches, "_fetch_detail_page_jsonld", return_value=detail), patch.object(
+        with patch("crawling.cache_api._fetch_detail_page_jsonld", return_value=detail), patch.object(
             crawl_caches.time, "sleep"
         ):
             crawl_caches.backfill_missing_coordinates(self.db)

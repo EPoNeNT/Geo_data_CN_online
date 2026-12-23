@@ -77,7 +77,7 @@ class BatchTests(unittest.TestCase):
         db = caches.DatabaseManager("offline")
         db.conn, db.cursor, db.reconnect = Mock(), Mock(), Mock()
         rows = [defaultdict(lambda: None, code=f"GC{i}") for i in range(51)]
-        with patch.object(caches, "execute_batch", side_effect=[
+        with patch("crawling.cache_repository.execute_batch", side_effect=[
             None, psycopg2.OperationalError(), None, None
         ]) as write:
             caches.run_db_batch(db, lambda: db.upsert_caches_batch(rows))

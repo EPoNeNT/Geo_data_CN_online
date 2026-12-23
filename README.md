@@ -19,7 +19,7 @@
 
 | 脚本 | 作用 |
 | --- | --- |
-| `crawl_caches.py` | 抓取 cache 列表和 cache 状态，写入 `caches` 和 `crawl_progress`。 |
+| `crawl_caches.py` | 按网格抓取藏点列表，核对状态和坐标，写入 `caches`。 |
 | `assign_cities.py` | 根据 `map_cities` 边界更新 `caches.city`。 |
 | `crawl_logs.py` | 抓取 cache 日志，写入 `logs`，并更新 `logs_crawled_at` 等增量字段。 |
 | `crawl_user_regdates.py` | 从 GUID 聚合出待抓取用户，爬取注册时间与首个找到的 cache 所在国家，写入 `"user"`。 |
@@ -42,6 +42,7 @@
 ```text
 .
 ├── .github/workflows/crawl.yml     # GitHub Actions 工作流
+├── crawling/                       # 藏点请求、解析、数据库写入和爬取流程
 ├── generation/                     # 报表查询、排名计算、头像和城市统计
 ├── public/data/                    # 生成的静态 JSON，已被 git 忽略
 ├── sql/                            # Neon/Postgres 初始化 SQL
@@ -178,6 +179,20 @@ python generate_certitude.py
 | `fetch_status` | TEXT | 抓取状态（`ok`、`not_found`、`request_failed` 等）。 |
 
 初始化城市边界前，需要确保 PostGIS 可用。可参考 `sql/neon_city_setup.sql` 和 `seed_map_cities_once.py`。
+
+## 藏点爬虫
+
+运行入口为 `python crawl_caches.py`。本地诊断脚本仍可从 `crawl_caches` 导入 `DatabaseManager`、`process_cache_item`、`safe_fetch` 等接口。
+
+| 模块 | 职责 |
+| --- | --- |
+| `crawling/cache_api.py` | 账号会话、地图版本检测、地图和详情页请求 |
+| `crawling/cache_parser.py` | 地区和范围过滤、字段标准化、差异比较、详情页坐标及藏主标识解析 |
+| `crawling/cache_repository.py` | 查询已有记录，写入整页变更、状态和坐标 |
+| `crawling/cache_status.py` | 筛选未出现的藏点，检查归档、锁定和删除状态 |
+| `crawling/cache_crawler.py` | 网格分页、空页重试、藏主变更处理和坐标回填 |
+
+每个网格每页最多 1,000 条，最多 10 页。首次请求或重试返回的网格总数超过 10,000 条时，立即停止本次爬取，不写入当前页。每页变更单独提交，数据库断线时重放该页的数据库操作，无需重新请求地图。网格扫描失败会终止本次运行，保留此前已提交的页面。所有网格完成后才核对未出现的藏点，候选超过 100 个时跳过归档检查。详情页无法判断状态时保留原记录。
 
 ## 本地运行
 

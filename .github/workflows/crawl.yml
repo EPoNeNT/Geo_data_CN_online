@@ -412,6 +412,7 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_certitude*.py'
 
       - name: Crawl missing user registration dates
+        id: registration
         if: github.event.inputs.mode == 'both' || github.event.inputs.mode == 'logs-full' || github.event.inputs.mode == 'generate' || github.event_name == 'schedule'
         continue-on-error: true
         run: python crawl_user_regdates.py
@@ -422,6 +423,10 @@ jobs:
           GEOCOOKIE_PREMIUM: ${{ secrets.GEOCOOKIE_PREMIUM }}
           REG_COOKIE: ${{ secrets.REG_COOKIE }}
           LOG_TO_FILE: '1'
+
+      - name: Report incomplete registration crawl
+        if: steps.registration.outcome == 'failure'
+        run: echo "::warning::Registration crawl failed. Reports will use existing user data."
 
       - name: Generate static data files
         run: python generate_data.py

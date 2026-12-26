@@ -16,8 +16,9 @@ from psycopg2.extras import RealDictCursor, execute_batch
 import requests
 
 from runtime_utils import (
+    PostgresManager,
+    retry_db_operation,
     load_project_env,
-    connect_postgres,
     looks_like_login_page,
     minimize_cookie_value,
     require_env,
@@ -273,12 +274,12 @@ def parse_registration_date(html: str) -> Tuple[Optional[str], Optional[str]]:
     return None, raw_value
 
 
-def parse_find_count(html: str) -> int:
+def parse_find_count(html: str) -> int | None:
     """从 profile 页面提取用户的 finds 数量。"""
     m = FIND_COUNT_RE.search(html or "")
     if m:
         return int(m.group(1).replace(",", ""))
-    return 0
+    return None
 
 
 def _stream_profile_html(session: requests.Session, url: str, timeout_seconds: int) -> Tuple[str, requests.Response]:
@@ -306,14 +307,14 @@ def fetch_registration_date(
     user_name: str,
     max_retries: int,
     timeout_seconds: int,
-) -> Tuple[Optional[str], Optional[str], str, int]:
+) -> Tuple[Optional[str], Optional[str], str, int | None]:
     """Fetch one user's registration date with per-user retries.
 
     Returns (parsed_date, raw_date, status, find_count).
     """
     url = f"{PROFILE_URL}?u={quote(user_name)}"
     last_status = "request_failed"
-    find_count = 0
+    find_count = None
 
     for attempt in range(1, max_retries + 1):
         response = None
@@ -321,6 +322,8 @@ def fetch_registration_date(
             logger.info("Fetching %s attempt %s/%s", user_name, attempt, max_retries)
             text, response = _stream_profile_html(session, url, timeout_seconds)
 
+            if response.status_code == 401:
+                return None, None, "login_required", None
             if response.status_code != 200:
                 last_status = f"http_{response.status_code}"
                 logger.warning("%s returned %s", user_name, last_status)
@@ -328,7 +331,7 @@ def fetch_registration_date(
 
             if looks_like_login_page(response.url, text):
                 logger.warning("%s returned a login page", user_name)
-                return None, None, "login_required", 0
+                return None, None, "login_required", None
 
             find_count = parse_find_count(text)
             parsed_date, raw_date = parse_registration_date(text)
@@ -360,77 +363,49 @@ def fetch_registration_date(
     return None, None, last_status, find_count
 
 
-def fetch_first_find_country(
-    session: requests.Session,
-    user_name: str,
-    timeout_seconds: int,
-) -> str | None:
-    """Return the country of a user's first found cache, or None.
+class RegistrationAuthError(RuntimeError):
+    """The current session cannot access member data."""
 
-    Uses the old-style nearest.aspx page which works with any valid cookie
-    (no Premium required).  Results are sorted by found date ascending.
-    """
-    # Geocaching 对查询参数做双重解码，+ 号需双重编码（%2B → %252B）
+
+def parse_first_find_country(html: str) -> str | None:
+    if "this content is private" in html.lower():
+        return "private"
+    for match in re.finditer(r'<span\s+class="small">(.*?)</span>', html, re.DOTALL):
+        text = re.sub(r"<[^>]+>", "", match.group(1))
+        parts = [part.strip() for part in text.split("|")]
+        if len(parts) >= 3 and re.fullmatch(r"GC[A-Z0-9]+", parts[1]):
+            country = parts[2].rsplit(",", 1)[-1].strip()
+            return "United States" if country in _US_STATES else country or None
+    return None
+
+
+def fetch_first_find_country(
+    session: requests.Session, user_name: str, timeout_seconds: int, max_retries: int = 3,
+) -> str | None:
+    """Retry incomplete pages without interpreting missing markup as privacy."""
+    # nearest.aspx decodes the plus sign twice.
     url = (
         "https://www.geocaching.com/seek/nearest.aspx"
-        f"?ul={quote(user_name).replace('%2B', '%252B')}"
-        f"&sort=lastfound&sortdir=asc"
+        f"?ul={quote(user_name).replace('%2B', '%252B')}&sort=lastfound&sortdir=asc"
     )
-
-    try:
-        html, response = _stream_profile_html(session, url, timeout_seconds)
-
-        if "signin" in response.url.lower() or "login" in response.url.lower():
-            logger.warning("%s first-find: redirected to login", user_name)
-            return None
-
-        if response.status_code != 200:
-            logger.warning("%s first-find: HTTP %s", user_name, response.status_code)
-            return None
-
-        # 检查用户是否存在 / finds 是否私密
-        html_lower = html.lower()
-        if "does not exist" in html_lower:
-            logger.info("%s first-find: user does not exist", user_name)
-            return None
-        if "this content is private" in html_lower:
-            logger.info("%s first-find: finds are private", user_name)
-            return "private"
-
-        # nearest.aspx renders cache info in <span class="small"> elements:
-        #   by OwnerName | GCXXXXX | CountryName
-        for span_match in re.finditer(
-            r'<span\s+class="small">(.*?)</span>', html, re.DOTALL
-        ):
-            text = re.sub(r"<[^>]+>", "", span_match.group(1)).strip()
-            parts = [p.strip() for p in text.split("|")]
-            if len(parts) >= 3 and re.match(r"GC[A-Z0-9]+$", parts[1]):
-                country = parts[2].rsplit(",", 1)[-1].strip()
-                if country in _US_STATES:
-                    country = "United States"
+    for attempt in range(max(1, max_retries)):
+        try:
+            html, response = _stream_profile_html(session, url, timeout_seconds)
+            if response.status_code == 401 or looks_like_login_page(response.url, html):
+                raise RegistrationAuthError("First-find access requires login")
+            if response.status_code == 200:
+                country = parse_first_find_country(html)
                 if country:
-                    logger.info(
-                        "%s first-find: %s (%s)", user_name, parts[1], country
-                    )
-                return country or None
-
-        # find_count > 0 但拿不到 cache 行 → finds 设为私密
-        logger.info("%s first-find: no cache rows found (likely private)", user_name)
-        return "private"
-
-    except requests.RequestException as exc:
-        logger.warning("%s first-find request failed: %s", user_name, exc)
-        return None
+                    return country
+            elif response.status_code in (403, 404, 429):
+                return None
+        except requests.RequestException as exc:
+            logger.warning("First-find request %s failed (%s)", attempt + 1, type(exc).__name__)
+    return None
 
 
-def connect_db():
-    """Connect to Neon."""
-    return connect_postgres(
-        require_env("DATABASE_URL"),
-        logger=logger,
-        connect_timeout=10,
-        cursor_factory=RealDictCursor,
-    )
+class RegistrationDatabase(PostgresManager):
+    connection_options = {"cursor_factory": RealDictCursor}
 
 
 def ensure_user_table(conn) -> None:
@@ -449,13 +424,6 @@ def ensure_user_table(conn) -> None:
         cur.execute('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS fetch_status TEXT NOT NULL DEFAULT \'pending\';')
         cur.execute('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS guid TEXT;')
         cur.execute('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS reg_place TEXT;')
-        cur.execute(
-            'ALTER TABLE "user" '
-            'DROP COLUMN IF EXISTS registration_date_raw, '
-            'DROP COLUMN IF EXISTS checked_at, '
-            'DROP COLUMN IF EXISTS created_at, '
-            'DROP COLUMN IF EXISTS updated_at;'
-        )
         cur.execute('CREATE UNIQUE INDEX IF NOT EXISTS user_user_name_unique_idx ON "user" (user_name);')
         cur.execute('CREATE UNIQUE INDEX IF NOT EXISTS user_guid_unique_idx ON "user" (guid);')
     conn.commit()
@@ -468,17 +436,12 @@ def get_users_to_fetch(conn, include_non_ok: bool, limit: Optional[int], min_log
     冲突:   [{"guid": ..., "usernames": [...], "count": ...}, ...]
     冲突指同一 GUID 对应多个不同用户名（中间改过名），暂不处理。
     """
+    user_filter = "u.user_name IS NULL"
     if include_non_ok:
-        user_filter = "(u.user_name IS NULL OR COALESCE(u.fetch_status, '') <> 'ok')"
-    else:
-        user_filter = "u.user_name IS NULL"
+        user_filter += """ OR u.fetch_status IS DISTINCT FROM 'ok'
+            OR u.registration_date IS NULL OR NULLIF(TRIM(u.reg_place), '') IS NULL"""
 
-    limit_clause = "LIMIT %s" if limit is not None else ""
-    params = [min_logs]
-    if limit is not None:
-        params.append(limit)
-
-    # Step 1: 按 GUID 聚合所有用户数据
+    # 先排除改名冲突，再限制实际请求数。
     query = f"""
     WITH log_users AS (
       SELECT
@@ -511,66 +474,41 @@ def get_users_to_fetch(conn, include_non_ok: bool, limit: Optional[int], min_log
       UNION
       SELECT guid, user_name, log_count FROM owner_users
       WHERE guid NOT IN (SELECT guid FROM log_users)
+    ), pending AS MATERIALIZED (
+      SELECT candidates.*, u.registration_date, u.reg_place, u.fetch_status
+      FROM candidates LEFT JOIN "user" u ON u.guid = candidates.guid
+      WHERE {user_filter}
+    ), names AS (
+      SELECT l.user_guid AS guid, TRIM(l.user_name) AS name
+      FROM logs l JOIN pending p ON p.guid = l.user_guid
+      WHERE TRIM(l.user_name) <> ''
+      UNION
+      SELECT c.owner_guid, TRIM(c.owner_username)
+      FROM caches c JOIN pending p ON p.guid = c.owner_guid
+      WHERE TRIM(c.owner_username) <> ''
+    ), conflicts AS (
+      SELECT guid, ARRAY_AGG(name ORDER BY name) AS usernames
+      FROM names GROUP BY guid HAVING COUNT(*) > 1
+    ), eligible AS (
+      SELECT p.* FROM pending p
+      WHERE NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.guid = p.guid)
+      ORDER BY log_count DESC, user_name, guid LIMIT %s
     )
-    SELECT candidates.guid, candidates.user_name, candidates.log_count
-    FROM candidates
-    LEFT JOIN "user" u ON u.guid = candidates.guid
-    WHERE {user_filter}
-    ORDER BY candidates.log_count DESC, candidates.user_name
-    {limit_clause};
+    SELECT e.*, NULL::text[] AS usernames FROM eligible e
+    UNION ALL
+    SELECT p.*, c.usernames FROM pending p JOIN conflicts c USING (guid)
+    ORDER BY log_count DESC, user_name, guid
     """
-
     with conn.cursor() as cur:
-        cur.execute(query, params)
-        all_rows = [dict(row) for row in cur.fetchall()]
-
-    if not all_rows:
-        return [], []
-
-    # Step 2: 检测 GUID 是否对应多个不同用户名（改名冲突）
-    guids = [r["guid"] for r in all_rows]
-    if not guids:
-        return [], []
-
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            WITH guid_usernames AS (
-              SELECT l.user_guid AS guid, TRIM(l.user_name) AS user_name
-              FROM logs l
-              WHERE l.user_guid = ANY(%s)
-                AND l.user_guid IS NOT NULL
-                AND TRIM(l.user_name) IS NOT NULL
-                AND TRIM(l.user_name) <> ''
-              UNION
-              SELECT c.owner_guid AS guid, TRIM(c.owner_username) AS user_name
-              FROM caches c
-              WHERE c.owner_guid = ANY(%s)
-                AND c.owner_guid IS NOT NULL
-                AND c.owner_username IS NOT NULL
-                AND TRIM(c.owner_username) <> ''
-            )
-            SELECT guid, ARRAY_AGG(DISTINCT user_name ORDER BY user_name) AS usernames
-            FROM guid_usernames
-            GROUP BY guid
-            HAVING COUNT(DISTINCT user_name) > 1
-            """,
-            (guids, guids),
-        )
-        conflict_map = {row["guid"]: row["usernames"] for row in cur.fetchall()}
-
-    to_fetch = []
-    conflicts = []
-    for row in all_rows:
-        if row["guid"] in conflict_map:
-            conflicts.append({
-                "guid": row["guid"],
-                "usernames": conflict_map[row["guid"]],
-                "count": len(conflict_map[row["guid"]]),
-            })
+        cur.execute(query, (min_logs, limit))
+        rows = [dict(row) for row in cur.fetchall()]
+    to_fetch, conflicts = [], []
+    for row in rows:
+        names = row.pop("usernames")
+        if names:
+            conflicts.append({"guid": row["guid"], "usernames": names, "count": len(names)})
         else:
             to_fetch.append(row)
-
     return to_fetch, conflicts
 
 
@@ -616,12 +554,9 @@ def upsert_results(conn, results: list[dict]) -> None:
     if not results:
         return
 
-    # 按 user_name 去重（同批次内同一用户名只保留最后一条）
-    deduped: dict[str, dict] = {}
-    for r in results:
-        deduped[r["user_name"]] = r
-    results = list(deduped.values())
-
+    # A country-only retry must never change a registration date or its status.
+    places = [r for r in results if r.get("place_only") and r.get("reg_place")]
+    results = list({r["user_name"]: r for r in results if not r.get("place_only")}.values())
     query = """
     INSERT INTO "user" (user_name, guid, registration_date, fetch_status, reg_place)
     VALUES (%(user_name)s, %(guid)s, %(registration_date)s, %(fetch_status)s, %(reg_place)s)
@@ -632,7 +567,14 @@ def upsert_results(conn, results: list[dict]) -> None:
         reg_place = COALESCE(EXCLUDED.reg_place, "user".reg_place);
     """
     with conn.cursor() as cur:
-        execute_batch(cur, query, results)
+        if results:
+            execute_batch(cur, query, results)
+        if places:
+            execute_batch(cur, """
+                UPDATE "user" SET reg_place = %(reg_place)s
+                WHERE guid = %(guid)s AND user_name = %(user_name)s
+                  AND NULLIF(TRIM(reg_place), '') IS NULL
+            """, places)
     conn.commit()
 
 
@@ -649,120 +591,91 @@ def parse_args():
     return parser.parse_args()
 
 
+def collect_user(session, row, args):
+    """Keep completed fields intact when the other request fails."""
+    timeout = max(1, args.timeout)
+    attempts = max(1, args.max_retries)
+    name = row["user_name"]
+    place_only = row.get("fetch_status") == "ok" and row.get("registration_date") is not None
+    status, registered, finds = "ok", row.get("registration_date"), None
+    if not place_only:
+        registered, _, status, finds = fetch_registration_date(session, name, attempts, timeout)
+    place = None
+    login_required = status == "login_required"
+    if status == "ok" and not (row.get("reg_place") or "").strip():
+        if finds == 0:
+            place = "no find record"
+        else:
+            try:
+                place = fetch_first_find_country(session, name, timeout, attempts)
+            except RegistrationAuthError:
+                login_required = True
+    return {
+        "guid": row["guid"], "user_name": name, "registration_date": registered,
+        "fetch_status": status, "reg_place": place, "place_only": place_only,
+    }, login_required
+
+
+def save_batch(db, results):
+    """Replay the same idempotent batch on a fresh connection after a disconnect."""
+    retry_db_operation(db, lambda: upsert_results(db.conn, results))
+
+
+def crawl_users(db, session, rows, args, login_limit):
+    pending = []
+    login_count = incomplete = 0
+
+    def flush():
+        if pending:
+            save_batch(db, pending)
+            pending.clear()
+
+    for index, row in enumerate(rows, 1):
+        result, login = collect_user(session, row, args)
+        pending.append(result)
+        login_count += int(login)
+        if result["fetch_status"] != "ok" or not (result["reg_place"] or (row.get("reg_place") or "").strip()):
+            incomplete += 1
+        if login and login_count >= max(1, login_limit):
+            flush()
+            raise RegistrationAuthError("Login failure limit reached. Remaining users will be retried.")
+        if len(pending) >= max(1, args.batch_size):
+            flush()
+        if index < len(rows) and args.delay > 0:
+            time.sleep(args.delay)
+    flush()
+    logger.info("Processed %s users, %s incomplete, %s login failures", len(rows), incomplete, login_count)
+    if login_count:
+        raise RegistrationAuthError("Some requests required login. Incomplete results retained for retry.")
+
+
 def main() -> None:
     load_project_env()
     setup_logging("crawl_user_regdates.log")
     args = parse_args()
-    login_limit = int(os.getenv("USER_REGDATE_MAX_LOGIN_REQUIRED", "20"))
-    conn = connect_db()
-    pending_results = []
-    login_required_count = 0
-    all_conflicts: list[dict] = []
-
+    db = RegistrationDatabase(require_env("DATABASE_URL"))
+    db.connect()
     try:
         if args.dry_run:
-            total_users = get_distinct_log_user_count(conn, min_logs=args.min_logs)
-            logger.info(
-                "Candidate users from logs with more than %s logs or cache owners: %s",
-                args.min_logs,
-                total_users,
-            )
+            total = get_distinct_log_user_count(db.conn, min_logs=args.min_logs)
+            logger.info("Candidate users from logs or cache owners: %s", total)
             return
 
-        ensure_user_table(conn)
-        to_fetch, conflicts = get_users_to_fetch(
-            conn,
-            include_non_ok=not args.missing_only,
-            limit=args.limit,
-            min_logs=args.min_logs,
-        )
-        all_conflicts = conflicts
-        logger.info("Users to fetch: %s (skipped %s with username conflicts)", len(to_fetch), len(conflicts))
-
+        ensure_user_table(db.conn)
+        rows, conflicts = retry_db_operation(db, lambda: get_users_to_fetch(
+            db.conn, include_non_ok=not args.missing_only, limit=args.limit, min_logs=args.min_logs,
+        ))
+        db.conn.rollback()  # End the read transaction before waiting for HTTP requests.
+        logger.info("Users to fetch: %s (skipped %s with username conflicts)", len(rows), len(conflicts))
+        if not rows:
+            return
         session = build_authenticated_session(timeout_seconds=max(1, args.timeout))
         if session is None:
-            logger.error("User registration date crawl skipped because profile access is unavailable")
-            return
-
+            raise RegistrationAuthError("No session can read registration dates")
         with session:
-            for index, row in enumerate(to_fetch, start=1):
-                guid = row["guid"]
-                user_name = row["user_name"]
-                started_at = time.monotonic()
-                registration_date, raw_date, status, find_count = fetch_registration_date(
-                    session,
-                    user_name,
-                    max_retries=max(1, args.max_retries),
-                    timeout_seconds=max(1, args.timeout),
-                )
-
-                reg_place: str | None = None
-                if status == "ok":
-                    if find_count == 0:
-                        reg_place = "no find record"
-                    else:
-                        reg_place = fetch_first_find_country(
-                            session, user_name, timeout_seconds=max(1, args.timeout)
-                        )
-
-                elapsed = time.monotonic() - started_at
-
-                logger.info(
-                    "[%s/%s] %s guid=%s status=%s registration_date=%s raw=%s reg_place=%s elapsed=%.1fs",
-                    index,
-                    len(to_fetch),
-                    user_name,
-                    guid,
-                    status,
-                    registration_date,
-                    raw_date,
-                    reg_place,
-                    elapsed,
-                )
-
-                if status == "login_required":
-                    login_required_count += 1
-
-                pending_results.append(
-                    {
-                        "guid": guid,
-                        "user_name": user_name,
-                        "registration_date": registration_date,
-                        "fetch_status": status,
-                        "reg_place": reg_place,
-                    }
-                )
-
-                if login_required_count > login_limit:
-                    logger.error(
-                        "Stopping user registration crawl after %s login_required responses. "
-                        "Authentication may be lost; remaining users will be retried next run.",
-                        login_required_count,
-                    )
-                    break
-
-                if len(pending_results) >= max(1, args.batch_size):
-                    upsert_results(conn, pending_results)
-                    logger.info("Wrote %s results", len(pending_results))
-                    pending_results = []
-
-                if index < len(to_fetch) and args.delay > 0:
-                    time.sleep(args.delay)
-
-        if pending_results:
-            upsert_results(conn, pending_results)
-            logger.info("Wrote final %s results", len(pending_results))
-
-        # 输出冲突报告
-        if all_conflicts:
-            logger.info("=" * 60)
-            logger.info("GUID 对应多个用户名的冲突（跳过，可能是改名）: %s 个", len(all_conflicts))
-            for c in all_conflicts:
-                logger.info("  guid=%s usernames=%s", c["guid"], c["usernames"])
-
-        logger.info("User registration date crawl complete")
+            crawl_users(db, session, rows, args, int(os.getenv("USER_REGDATE_MAX_LOGIN_REQUIRED", "20")))
     finally:
-        conn.close()
+        db.close()
 
 
 if __name__ == "__main__":

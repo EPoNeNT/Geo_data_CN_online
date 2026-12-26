@@ -64,9 +64,9 @@ def lookup(new):
 
 
 @contextmanager
-def local_cluster(bin_dir):
+def local_cluster(bin_dir, *, workspace=tempfile.TemporaryDirectory):
     """Start a fresh loopback-only server. Never use the project's DATABASE_URL."""
-    with tempfile.TemporaryDirectory() as temp:
+    with workspace() as temp:
         root = Path(temp)
         password = secrets.token_hex(24)
         password_file = root / "password"

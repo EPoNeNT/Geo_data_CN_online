@@ -102,7 +102,8 @@ pip install -r requirements.txt
 | `GEOCACHING_MAP_VERSION` | 手动指定 Geocaching 地图接口 release 版本。 |
 | `LOG_TO_FILE` | 设为 `1` / `true` 时输出脚本日志文件。 |
 | `USER_REGDATE_TIMEOUT_SECONDS` | 注册时间请求超时时间（默认 45s）。 |
-| `USER_REGDATE_MAX_RETRIES` | 注册时间爬取的单用户重试次数（默认 3）。 |
+| `USER_REGDATE_MAX_RETRIES` | 注册日期和首个找到国家各自的最大尝试次数，包含首次请求（默认 3）。 |
+| `USER_REGDATE_MAX_LOGIN_REQUIRED` | 本轮累计收到要求登录的响应达到此数时，保存当前批次并停止（默认 20，最小 1）。 |
 | `USER_REGDATE_DELAY_SECONDS` | 注册时间爬取用户间延迟（默认 1.6s）。 |
 | `USER_REGDATE_BATCH_SIZE` | 注册时间结果批量写入大小（默认 50）。 |
 | `USER_REGDATE_LIMIT` | 限制单次注册时间爬取的用户数量（默认 500）。 |
@@ -180,7 +181,7 @@ python generate_certitude.py
 | `guid` | TEXT | 用户 GUID。 |
 | `registration_date` | DATE | Geocaching 注册日期。 |
 | `reg_place` | TEXT | 分析用地域归属：通常为第一个找到 cache 所在国家；网站 Find 为 0 且数据库内 DNF 全部在 China、Hong Kong、Macao、Taiwan 中同一地区时也记为该地区。不是注册地、居住地或国籍。 |
-| `fetch_status` | TEXT | 抓取状态（`ok`、`not_found`、`request_failed` 等）。 |
+| `fetch_status` | TEXT | 注册日期抓取状态（`ok`、`not_found`、`request_failed` 等）。国家缺失时可单独重试。 |
 
 初始化城市边界前，需要确保 PostGIS 可用。可参考 `sql/neon_city_setup.sql` 和 `seed_map_cities_once.py`。
 
@@ -400,10 +401,9 @@ python crawl_user_regdates.py --limit 100
 
 ### 用户首个找到 cache（reg_place）为 NULL
 
-可能原因：
-- 用户 finds 设为私密（Geocaching 页面显示 "This content is private"）。
-- 用户名含 `+` 号（已处理，需用 `%252B` 双重编码）。
-- 用户是 cache owner 但从未找过 cache（finds=0）。
+执行 `python crawl_user_regdates.py` 时，符合采集条件且注册日期已成功的用户如果国家为空，会直接补抓国家。网络中断、登录失效或无法识别页面时留空，下次再试。`--missing-only` 仍只处理用户表中不存在的记录。用户名冲突会在应用数量限制前排除。
+
+仅在页面明确显示私密时记录 `private`，明确显示零次找到时记录 `no find record`。历史已有值不自动重查。批量写入断线时，使用相同结果重连重试，最多尝试三次。登录失效会让脚本以失败状态退出，自动工作流会显示警告并继续用已有资料生成报表。
 
 ### `assign_cities.py` 报 `map_cities` 为空
 
